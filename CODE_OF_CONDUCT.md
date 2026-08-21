@@ -1,27 +1,27 @@
-# Contributor Code of Conduct
+# Código de Conduta para Contribuidores
 
-## Our pledge
+## Nosso compromisso
 
-We are committed to providing a respectful, safe, and professional environment for all participants in this project.
+Estamos comprometidos em fornecer um ambiente respeitoso, seguro e profissional para todos os participantes deste projeto.
 
-## Expected behavior
+## Comportamento esperado
 
-- Be respectful and constructive.
-- Use clear and professional communication.
-- Focus on technical and project-related discussions.
-- Accept feedback without hostility.
+- Seja respeitoso e construtivo.
+- Use comunicação clara e profissional.
+- Foque em discussões técnicas e relacionadas ao projeto.
+- Aceite feedback sem hostilidade.
 
-## Unacceptable behavior
+## Comportamentos inaceitáveis
 
-- Harassment, threats, or discriminatory conduct.
-- Personal attacks or abusive language.
-- Publishing sensitive information or credentials.
-- Disruptive behavior that damages the project or community.
+- Assédio, ameaças ou conduta discriminatória.
+- Ataques pessoais ou linguagem abusiva.
+- Publicação de informações sensíveis ou credenciais.
+- Comportamento disruptivo que prejudique o projeto ou a comunidade.
 
-## Enforcement
+## Aplicação
 
-Maintainers may moderate, edit, or remove contributions that violate this code of conduct. Repeated violations may lead to removal from the project community.
+Os mantenedores podem moderar, editar ou remover contribuições que violem este código de conduta. Violações repetidas podem levar à remoção da comunidade do projeto.
 
-## Reporting
+## Denúncias
 
-Report violations privately to the maintainers through the project security or contact channels.
+Reporte violações de forma privada aos mantenedores por meio dos canais de segurança ou de contato do projeto.

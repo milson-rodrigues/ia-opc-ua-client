@@ -1,94 +1,145 @@
 # IA OPC UA Client
 
-IA OPC UA Client is a Python-based OPC UA client designed for browsing OPC UA servers, connecting to industrial endpoints, reading variables, and exposing a simple local web interface for operational monitoring and management.
+IA OPC UA Client é uma aplicação Windows portátil para monitoramento, navegação e leitura de dados em servidores OPC UA em ambientes industriais e de automação.
 
-## Overview
+## Apresentação
 
-This project provides a lightweight backend for OPC UA communication using the `asyncua` library and a Flask-based API layer. The application can be used to:
+O IA OPC UA Client foi desenvolvido para facilitar a conexão com servidores OPC UA, a inspeção de nós e namespaces, a leitura de variáveis e o acompanhamento do estado das conexões por meio de uma interface local simples.
 
-- register and manage OPC UA servers;
-- connect to OPC UA endpoints;
-- browse nodes and namespaces;
-- read values from selected nodes;
-- monitor connection health and session state;
-- expose a local web interface for operational use.
+Ele foi pensado para uso operacional, com foco em execução prática em ambiente de produção e uso diário por usuários finais que precisam consultar dispositivos e sistemas industrializados sem depender de um ambiente Python de desenvolvimento.
 
-## Architecture
+## Principais recursos
 
-The public repository includes the product-level runtime structure:
+- Conexão com endpoints OPC UA;
+- navegação em árvore de nós e namespaces;
+- leitura de valores de variáveis;
+- monitoramento de conexão e sessão;
+- interface web local para operação e consulta;
+- pacote de distribuição preparado para execução portátil.
 
-- `app.py` — Flask application entry point.
-- `launcher.py` — Windows launcher for local execution and service integration.
-- `opcua_backend/` — backend logic, API routes, and connection management.
-- `wwwroot/` — frontend assets served by the application.
-- `tests/` — project-level validation tests.
-- `pki/` — local PKI directory structure for OPC UA certificates.
+## Público-alvo
 
-## Requirements
+Este projeto atende principalmente a:
+
+- usuários finais que precisam operar sistemas OPC UA;
+- integradores e profissionais de automação;
+- equipes que necessitam de uma solução leve para inspeção e monitoramento local.
+
+## Fluxos do projeto
+
+O projeto possui quatro fluxos distintos, com responsabilidades diferentes:
+
+### 1. Usuário final
+
+O usuário final deve utilizar o pacote distribuído, conforme publicado na release do projeto. O produto foi pensado para execução direta e não exige instalação de Python, pip, virtualenv ou dependências manuais.
+
+### 2. Desenvolvedor
+
+O ambiente de desenvolvimento é destinado a quem modifica e valida o código-fonte. Esse fluxo inclui Python 3.11+, bibliotecas de suporte, execução local e testes.
+
+### 3. Contribuidor
+
+O contribuidor usa o fluxo de desenvolvimento para preparar alterações, validar impacto e submeter pull request. As contribuições devem seguir as orientações em `CONTRIBUTING.md`.
+
+### 4. Build e release
+
+O processo de build e empacotamento gera a release pública. Esse mecanismo usa um Python portátil e depende dos arquivos de build e do script `COMPILAR.bat`, e não do processo manual de instalação do usuário final.
+
+## Requisitos
+
+### Usuário final
+
+A aplicação distribuída foi projetada para uso sem necessidade de instalar Python ou configurar ambientes de desenvolvimento.
+
+Requisitos reais de execução do usuário final:
+
+- sistema operacional compatível com a release distribuída;
+- acesso à rede para conexão com servidores OPC UA;
+- permissões necessárias para executar o aplicativo localmente;
+- configuração dos endpoints e credenciais exigidos pelos servidores industriais.
+
+Não é necessário instalar Python para utilizar a aplicação distribuída.
+
+### Desenvolvedor
+
+A seção abaixo é destinada a contribuidores e mantenedores do projeto.
 
 - Python 3.11+
-- Windows is the primary target due to the launcher and service features in this codebase.
-- Dependencies listed in `requirements.txt`
+- ambiente virtual recomendado;
+- dependências listadas em `requirements.txt`;
+- execução a partir do código-fonte para desenvolvimento e testes.
 
-## Installation
+## Download e instalação
 
-1. Create and activate a virtual environment.
-2. Install dependencies:
+### Usuário final
+
+1. Acesse a seção de Releases no GitHub.
+2. Baixe o pacote disponibilizado para a plataforma suportada.
+3. Extraia os arquivos em uma pasta local.
+4. Execute a aplicação do pacote distribuído.
+5. Configure os servidores OPC UA e as credenciais necessárias para operação local.
+
+### Desenvolvedor
+
+Para quem deseja contribuir ou manter o projeto, o ambiente de desenvolvimento exige:
 
 ```bash
 python -m pip install -r requirements.txt
-```
-
-## Configuration
-
-The project uses local OPC UA certificate material under `pki/own/<profile>/`. This directory is intentionally empty in the public repository and should be generated on each local machine.
-
-Certificate configuration can also be supplied by a local `config.json` file during runtime. Do not commit real certificates, private keys, or environment secrets to the repository.
-
-## Execution
-
-Start the backend locally:
-
-```bash
 python app.py --host 0.0.0.0 --port 5000 --ws-port 9765
 ```
 
-The application exposes:
+## Arquitetura
 
-- HTTP API at `/api/v1`
-- frontend at `http://localhost:5000`
-- WebSocket service on the configured port
+A arquitetura do produto inclui:
 
-## Testing
+- backend para comunicação OPC UA;
+- API para operação e integração local;
+- interface web para consulta e monitoramento;
+- gerenciamento de conexões com servidores OPC UA;
+- estrutura de PKI local para certificados do ambiente de execução.
 
-The project includes validation tests under `tests/`.
+## Configuração
+
+A aplicação pode exigir material local de certificado OPC UA para ambientes específicos. Esse material deve ser gerado por máquina e mantido fora do controle de versão.
+
+O diretório `pki/own/<profile>/` existe para esse propósito e deve ser tratado como configuração local de execução, não como conteúdo público do projeto.
+
+## Execução
+
+A aplicação distribuída deve ser executada conforme o pacote disponibilizado na release. O fluxo principal do usuário final é utilizar o binário ou aplicativo empacotado e configurar os endpoints desejados.
+
+## Testes
+
+Para desenvolvimento e validação local:
 
 ```bash
 python -m pytest
 ```
 
-## Contributing
+## Serviço Windows
 
-Contributions are welcome through pull requests, but they are subject to review and approval by the maintainers. See `CONTRIBUTING.md` for the contribution flow and standards.
+A solução inclui suporte para execução local por launcher em ambiente Windows. Esse serviço é uma funcionalidade opcional de execução contínua e não deve ser tratado como requisito para uso principal da aplicação.
 
-## Development with AI
+A documentação detalhada do serviço deve ser validada conforme o ambiente do mantenedor e a release específica distribuída.
 
-This project uses AI-assisted development practices as a support tool, not as a replacement for engineering review. See `AI_DEVELOPMENT.md` for the project policy.
+## Contribuição
 
-## Support the Project
+Contribuições são bem-vindas por meio de Issues e Pull Requests. O projeto segue uma revisão e aprovação dos mantenedores antes da incorporação de mudanças.
 
-Support can help with maintenance, testing, documentation, bug fixes, and feature development.
+Consulte `CONTRIBUTING.md` para o fluxo de contribuição e os padrões do projeto.
 
-The project may accept funding support through GitHub Sponsors or other maintainers-approved mechanisms when configured. Public funding links must be reviewed and managed by maintainers.
+## Segurança
 
-## License
+Consulte `SECURITY.md` antes de reportar vulnerabilidades ou compartilhar qualquer informação sensível.
 
-This project is licensed under the MIT License. See `LICENSE` for details.
+## Licença
+
+Este projeto está licenciado sob a MIT License. Consulte `LICENSE` para mais detalhes.
+
+## Apoie o projeto
+
+Contribuições de código, documentação, testes e revisão ajudam a manter e evoluir a aplicação de forma segura e sustentável.
 
 ## Status
 
-Status: active public preparation for open-source release.
-
-## Security
-
-Please read `SECURITY.md` before reporting vulnerabilities or submitting sensitive information.
+Status: produto distribuível em preparação para uso público e Open Source.

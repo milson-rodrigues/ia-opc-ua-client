@@ -1,12 +1,13 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+Todas as alterações relevantes deste projeto serão documentadas neste arquivo.
 
 ## [1.0.0]
 
-Initial public release.
+Lançamento inicial público.
 
-- Initial open-source repository structure for IA OPC UA Client.
-- Public documentation and governance files added.
-- Security-focused cleanup of internal engineering artifacts and generated build data.
-- Public prompt registry created for project-specific AI-assisted engineering prompts.
+- Estrutura inicial do repositório em código aberto para o IA OPC UA Client.
+- Documentação pública e arquivos de governança adicionados.
+- Limpeza focada em segurança de artefatos internos de engenharia e dados de build gerados.
+- Registro público de prompts criado para prompts específicos de engenharia assistida por IA.
+- Documentação pública revisada para refletir o modelo de distribuição portátil do produto.

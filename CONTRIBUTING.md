@@ -1,37 +1,51 @@
-# Contributing
+# Contribuição
 
-Thank you for your interest in contributing to IA OPC UA Client.
+Obrigado pelo interesse em contribuir com o IA OPC UA Client.
 
-## Contribution flow
+## Fluxo principal
 
-1. Fork the repository.
-2. Create a feature branch from `main`.
-3. Implement the change.
-4. Run the relevant tests.
-5. Update documentation if needed.
-6. Open a pull request.
-7. Await review and approval by maintainers.
+O projeto é distribuído como aplicação portátil para uso final. Para usuários finais, a forma correta de uso é pela release pública do pacote distribuído.
 
-## Branch protection
+Para contribuidores e desenvolvedores, o fluxo de código e contribuição continua sendo:
 
-The `main` branch is protected. Direct commits to `main` are not the intended workflow.
+1. Faça um fork do repositório.
+2. Crie uma branch de recurso a partir da `main`.
+3. Implemente a alteração.
+4. Execute os testes relevantes.
+5. Atualize a documentação, se necessário.
+6. Abra um pull request.
+7. Aguarde a revisão e aprovação dos mantenedores.
 
-## Pull request requirements
+## Separação entre usuário final e desenvolvimento
 
-All contributions must be submitted through a pull request. The maintainers may request modifications before approval.
+### Usuário final
 
-## Standards
+Usuários finais devem usar o pacote publicado em Releases do GitHub e não precisam instalar Python ou manipular o código-fonte.
 
-- Keep changes focused and technically justified.
-- Preserve the existing behavior of the OPC UA client and web API.
-- Do not add secret material, credentials, or private infrastructure details.
-- Document behavior changes when relevant.
-- Validate the affected tests or manual checks before submission.
+### Desenvolvedor
 
-## Review
+Desenvolvedores e contribuidores precisam preparar o ambiente local, instalar dependências e validar a aplicação a partir do código-fonte.
 
-Pull requests are reviewed by maintainers. No contribution is incorporated automatically.
+## Proteção de branch
 
-## Security
+A branch `main` é protegida. Commits diretos na `main` não são o fluxo pretendido.
 
-Do not report vulnerabilities in public issues. Follow the process in `SECURITY.md`.
+## Requisitos do pull request
+
+Todas as contribuições devem ser enviadas por meio de pull request. Os mantenedores podem solicitar modificações antes da aprovação.
+
+## Padrões
+
+- Mantenha as alterações focadas e tecnicamente justificadas.
+- Preserve o comportamento existente do cliente OPC UA e da API web.
+- Não adicione material secreto, credenciais ou detalhes privados de infraestrutura.
+- Documente mudanças de comportamento quando relevante.
+- Valide os testes afetados ou verificações manuais antes da submissão.
+
+## Revisão
+
+Pull requests são revisados pelos mantenedores. Nenhuma contribuição é incorporada automaticamente.
+
+## Segurança
+
+Não reporte vulnerabilidades em issues públicas. Siga o processo em `SECURITY.md`.

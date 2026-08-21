@@ -42,6 +42,26 @@
 - Date: 2026-08-20
 - Objective: Final public repository audit before the first GitHub commit.
 
+### IAOPCUA-DOC-001
+- Title: Tradução e Padronização da Documentação Pública
+- Version: 1.0.0
+- Status: Active
+- Origin: IAOPCUA-DOC-001
+- Author: Milson Rodrigues de Souza
+- Created by: Project Maintainer
+- Date: 2026-08-21
+- Objective: Traduzir a documentação pública para português brasileiro e padronizar a comunicação pública do projeto.
+
+### IAOPCUA-DOC-002
+- Title: Padronização da Documentação Pública e Modelo de Distribuição do Produto
+- Version: 1.0.1
+- Status: Active
+- Origin: IAOPCUA-DOC-002
+- Author: Milson Rodrigues de Souza
+- Created by: Project Maintainer
+- Date: 2026-08-21
+- Objective: Ajustar a documentação pública para refletir o modelo de distribuição portátil do produto e separar claramente o fluxo do usuário final do fluxo de desenvolvimento.
+
 ## Version history
 
 ### v1.0.0
@@ -59,6 +79,18 @@
 ### v1.0.0 (IAOPCUA-ORG-004)
 - Performs the final repository hygiene and public-release audit.
 - Verifies the public repo contains only public material and no private or generated artifacts.
+
+### v1.0.0 (IAOPCUA-DOC-001)
+- Translates and standardizes the public documentation to Brazilian Portuguese.
+- Preserves technical terminology, commands, file names, and project structure while improving accessibility for Brazilian users.
+
+### v1.0.0 (IAOPCUA-DOC-002)
+- Reframes the public documentation around the portable product model for end users.
+- Separates the end-user flow from the developer flow without altering behavior or source code.
+
+### v1.0.1 (IAOPCUA-DOC-002)
+- Refines the README to explicitly separate the end-user and developer flows.
+- Clarifies that the portable product does not require Python for end users.
 
 ## Registry notes
 

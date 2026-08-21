@@ -1,27 +1,31 @@
-# Security Policy
+# Política de Segurança
 
-## Reporting vulnerabilities
+## Como reportar vulnerabilidades
 
-Please do not open a public issue for security vulnerabilities.
+Por favor, não abra uma issue pública para vulnerabilidades de segurança.
 
-Report suspected vulnerabilities privately to the project maintainers using the repository's private security reporting channel or the maintainers' designated contact method.
+Reporte vulnerabilidades suspeitas de forma privada aos mantenedores do projeto usando o canal de segurança privado do repositório ou o método designado pelos mantenedores.
 
-## What not to share in public
+## O que não compartilhar publicamente
 
-Do not post any of the following in public issues or discussions:
+Não publique em issues ou discussões públicas qualquer um dos itens a seguir:
 
-- passwords;
+- senhas;
 - tokens;
-- private keys;
-- certificates;
-- credentials;
-- production connection details;
-- sensitive local environment data.
+- chaves privadas;
+- certificados;
+- credenciais;
+- detalhes de conexão de produção;
+- dados sensíveis de ambiente local.
 
-## Sensitive information handling
+## Tratamento de informações sensíveis
 
-Keep all secrets, private keys, and certificate material out of the repository. Local OPC UA certificates must be generated per environment and stored outside version control.
+Mantenha todos os segredos, chaves privadas e material de certificados fora do repositório. Certificados OPC UA locais devem ser gerados por ambiente e armazenados fora do controle de versão.
 
-## Maintenance responsibilities
+## Modelo de distribuição
 
-Maintainers are responsible for evaluating reported security issues, coordinating remediation, and communicating the status of any confirmed vulnerability.
+Este projeto é distribuído como aplicação portátil. O uso final não exige que o usuário manipule fontes, instale Python nem configure ambientes de desenvolvimento.
+
+## Responsabilidades de manutenção
+
+Os mantenedores são responsáveis por avaliar problemas de segurança reportados, coordenar a correção e comunicar o status de qualquer vulnerabilidade confirmada.
