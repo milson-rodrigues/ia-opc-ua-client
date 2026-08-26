@@ -444,3 +444,4 @@ echo.
 echo   Pressione qualquer tecla para fechar...
 pause >nul
 endlocal
+exit /b 0

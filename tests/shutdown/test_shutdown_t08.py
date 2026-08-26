@@ -163,15 +163,23 @@ def test_shutdown_during_connect():
     srv = mgr.add_server(cfg)
     
     # Mock que demora (simula lentidão de conexão)
-    slow_connect = mock.AsyncMock()
-    slow_connect.side_effect = lambda: asyncio.sleep(2.0)
+    async def slow_connect(srv):
+        await asyncio.sleep(2.0)
+
+    slow_connect = mock.AsyncMock(side_effect=slow_connect)
+    connect_errors = []
+
+    def connect_worker():
+        try:
+            mgr.connect("srv1")
+        except Exception as exc:
+            connect_errors.append(exc)
     
     with mock.patch.object(mgr, '_async_connect', side_effect=slow_connect):
         # Inicia connect em thread
         connect_thread = threading.Thread(
-            target=lambda: mgr.connect("srv1")
+            target=connect_worker
         )
-        connect_thread.daemon = True
         connect_thread.start()
         
         # Aguarda um pouco para connect iniciar
@@ -181,10 +189,13 @@ def test_shutdown_during_connect():
         start = time.time()
         mgr.shutdown()
         elapsed = time.time() - start
+        connect_thread.join(timeout=5.0)
     
     # Verifica que não travou indefinidamente
     assert elapsed < 60.0
     assert mgr._shutdown_in_progress
+    assert not connect_thread.is_alive()
+    assert not connect_errors
     
     log.info(f"✅ PASSOU (tempo: {elapsed:.2f}s)\n")
 
@@ -237,16 +248,22 @@ def test_shutdown_during_read():
     srv.connected = True
     
     # Mock de read que demora
-    async def slow_read(node_ids):
+    async def slow_read(srv, node_ids):
         await asyncio.sleep(2.0)
         return [{"nodeId": nid, "value": "test"} for nid in node_ids]
+    read_errors = []
+
+    def read_worker():
+        try:
+            mgr.read_values("srv1", ["ns=2;i=1"])
+        except Exception as exc:
+            read_errors.append(exc)
     
     with mock.patch.object(mgr, '_async_read', side_effect=slow_read):
         # Inicia read em thread
         read_thread = threading.Thread(
-            target=lambda: mgr.read_values("srv1", ["ns=2;i=1"])
+            target=read_worker
         )
-        read_thread.daemon = True
         read_thread.start()
         
         time.sleep(0.1)
@@ -255,10 +272,13 @@ def test_shutdown_during_read():
         start = time.time()
         mgr.shutdown()
         elapsed = time.time() - start
+        read_thread.join(timeout=5.0)
     
     # Verifica
     assert mgr._shutdown_in_progress
     assert elapsed < 60.0
+    assert not read_thread.is_alive()
+    assert not read_errors
     
     log.info(f"✅ PASSOU (tempo: {elapsed:.2f}s)\n")
 
@@ -282,23 +302,32 @@ def test_shutdown_during_browse():
     async def slow_browse(srv, node_id):
         await asyncio.sleep(2.0)
         return [{"nodeId": "i=1", "displayName": "Root"}]
+    browse_errors = []
+
+    def browse_worker():
+        try:
+            mgr.browse("srv1", None)
+        except Exception as exc:
+            browse_errors.append(exc)
     
     with mock.patch.object(mgr, '_async_browse', side_effect=slow_browse):
         # Inicia browse
         browse_thread = threading.Thread(
-            target=lambda: mgr.browse("srv1", None)
+            target=browse_worker
         )
-        browse_thread.daemon = True
         browse_thread.start()
         
         time.sleep(0.1)
         
         # Shutdown
         mgr.shutdown()
+        browse_thread.join(timeout=5.0)
     
     # Verifica
     assert mgr._shutdown_in_progress
     assert mgr._loop.is_closed()
+    assert not browse_thread.is_alive()
+    assert not browse_errors
     
     log.info("✅ PASSOU\n")
 

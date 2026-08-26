@@ -49,6 +49,17 @@ def health():
     return ok({"status": "running", "version": "2.0-asyncua"})
 
 
+@api.route("/viewer/events", methods=["POST"])
+def viewer_event():
+    body = request.get_json(force=True) or {}
+    event = str(body.get("event") or "VIEWER_EVENT")
+    details = body.get("details") or {}
+    if not isinstance(details, dict):
+        details = {"value": str(details)}
+    log.info("%s %s", event, details)
+    return ok()
+
+
 @api.route("/servers", methods=["GET"])
 def list_servers():
     return ok(get_manager().list_servers())

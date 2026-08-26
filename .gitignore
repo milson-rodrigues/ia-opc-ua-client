@@ -50,3 +50,7 @@ pki/own/*/*.pfx
 config.json
 *.tmp
 *.bak
+
+# Private audit and PKCS#12 material
+_private/
+*.p12

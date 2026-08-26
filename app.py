@@ -1,14 +1,12 @@
 """
 OPC UA Client Backend
-Entry point: python app.py [--host 0.0.0.0] [--port 5000] [--ws-port 9765]
+Entry point: python app.py [--host 0.0.0.0] [--port 5000]
 """
 
 import argparse
 import logging
 import sys
 import os
-import threading
-
 # ── Configure logging ──────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
@@ -19,19 +17,22 @@ logging.basicConfig(
 )
 log = logging.getLogger("opcua.app")
 
-from flask import Flask, send_from_directory
+from flask import Flask, request, send_from_directory
+
+ALLOWED_CORS_ORIGINS = {
+    "http://localhost:5000",
+    "http://127.0.0.1:5000",
+}
 
 # Add parent dir to path so `opcua-backend` package imports work
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from opcua_backend.api.routes import api
 from opcua_backend.core.manager import get_manager
-from opcua_backend.core.websocket_server import WebSocketServer, OpcWsHandler
 
 
-def create_app(ws_port: int = 9765) -> Flask:
+def create_app() -> Flask:
     app = Flask(__name__, static_folder="static")
-    app.config["WS_PORT"] = ws_port
     app.config["JSON_SORT_KEYS"] = False
 
     # Register REST API blueprint
@@ -40,9 +41,12 @@ def create_app(ws_port: int = 9765) -> Flask:
     # CORS headers
     @app.after_request
     def cors(resp):
-        resp.headers["Access-Control-Allow-Origin"]  = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
+        origin = request.headers.get("Origin")
+        if origin in ALLOWED_CORS_ORIGINS:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
+            resp.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
+            resp.headers["Vary"] = "Origin"
         return resp
 
     @app.route("/", defaults={"path": ""})
@@ -63,27 +67,17 @@ def main():
     parser = argparse.ArgumentParser(description="OPC UA Client Backend")
     parser.add_argument("--host",    default="0.0.0.0", help="HTTP host")
     parser.add_argument("--port",    default=5000, type=int, help="HTTP port")
-    parser.add_argument("--ws-port", default=9765, type=int, help="WebSocket port")
     parser.add_argument("--debug",   action="store_true")
     args = parser.parse_args()
 
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
 
-    # Start WebSocket server
-    ws_server = WebSocketServer(host=args.host, port=args.ws_port)
-    ws_server.start()
-
-    # Wire WebSocket handler to connection manager
-    mgr = get_manager()
-    ws_handler = OpcWsHandler(ws_server, mgr)
-
     log.info(f"OPC UA Backend starting")
     log.info(f"  HTTP  → http://{args.host}:{args.port}")
-    log.info(f"  WS    → ws://{args.host}:{args.ws_port}")
     log.info(f"  API   → http://{args.host}:{args.port}/api/v1")
 
-    app = create_app(ws_port=args.ws_port)
+    app = create_app()
     app.run(host=args.host, port=args.port, debug=args.debug, use_reloader=False)
 
 

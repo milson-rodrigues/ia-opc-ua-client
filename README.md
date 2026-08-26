@@ -104,6 +104,26 @@ A aplicação pode exigir material local de certificado OPC UA para ambientes es
 
 O diretório `pki/own/<profile>/` existe para esse propósito e deve ser tratado como configuração local de execução, não como conteúdo público do projeto.
 
+## Contrato de timestamp OPC UA
+
+O backend usa o `SourceTimestamp` do `DataValue` OPC UA quando disponível e usa o `ServerTimestamp` como fallback. Se ambos não existirem, utiliza um timestamp UTC atual como último recurso.
+
+Na API, o campo `timestamp` é serializado em ISO 8601 com precisão de microssegundos e offset preservado:
+
+```text
+YYYY-MM-DDTHH:mm:ss.ffffff+00:00
+```
+
+A API atual não expõe `sourceTimestamp`, `serverTimestamp` ou `timestampSource` separadamente.
+
+O Viewer normaliza a apresentação para UTC e exibe seis dígitos de fração:
+
+```text
+YYYY-MM-DD HH:mm:ss-ffffff
+```
+
+O CSV preserva a representação de timestamp recebida da API, sem conversão adicional que reduza a precisão.
+
 ## Execução
 
 A aplicação distribuída deve ser executada conforme o pacote disponibilizado na release. O fluxo principal do usuário final é utilizar o binário ou aplicativo empacotado e configurar os endpoints desejados.

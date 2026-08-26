@@ -30,12 +30,18 @@ if BUNDLE_DIR not in sys.path:
 
 WWWROOT     = os.path.join(BUNDLE_DIR, "wwwroot")
 HTTP_PORT   = 5000
+ALLOWED_CORS_ORIGINS = {
+    f"http://localhost:{HTTP_PORT}",
+    f"http://127.0.0.1:{HTTP_PORT}",
+}
 APP_NAME    = "IaOpcUaClient"
 SERVICE_SHUTDOWN_FORCE_TIMEOUT_SECONDS = 60
 SVC_NAME    = "IaOpcUaClient"
 SVC_DISPLAY = "IaOpcUaClient - Backend"
 SVC_DESC    = "IaOpcUaClient - IvSolutions"
 IS_SERVICE  = "--service" in sys.argv
+_FLASK_SERVER = None
+_FLASK_THREAD = None
 
 # ── Log ──────────────────────────────────────────────────────
 _START      = datetime.now()
@@ -157,6 +163,14 @@ def svc_status():
     if "STOP_PENDING"  in u: return "STOPPING"
     return "STOPPED"
 
+def _svc_wait_for(expected, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if svc_status() == expected:
+            return True
+        time.sleep(0.5)
+    return svc_status() == expected
+
 def svc_get_binpath():
     """Retorna o binPath atual do serviço ou '' se não instalado."""
     c, o = _sc("qc", SVC_NAME)
@@ -187,15 +201,17 @@ def svc_install():
         # Caminho desatualizado (ex: EXE antigo) — recriar automaticamente
         _log.warning(f"binPath desatualizado: '{bp_cur}' → recriando servico...")
         if st == "RUNNING":
-            _sc("stop", SVC_NAME)
-            time.sleep(2)
-        _sc("delete", SVC_NAME)
-        time.sleep(1)
-        # Aguardar remoção completa (SCM pode demorar)
-        for _ in range(10):
-            if svc_status() == "NOT_FOUND":
-                break
-            time.sleep(0.5)
+            c_stop, o_stop = _sc("stop", SVC_NAME)
+            _log.info(f"SERVICE_STOP command=sc.exe stop {SVC_NAME} code={c_stop} result={o_stop}")
+            if c_stop not in (0, 1062) or not _svc_wait_for("STOPPED"):
+                return False, f"Nao foi possivel parar o servico antes da reinstalacao (code={c_stop}): {o_stop}"
+        c_delete, o_delete = _sc("delete", SVC_NAME)
+        _log.info(f"SERVICE_DELETE command=sc.exe delete {SVC_NAME} code={c_delete} result={o_delete}")
+        if c_delete != 0:
+            if _denied(c_delete, o_delete): return False, f"Acesso negado ao remover servico (code={c_delete}): {o_delete}"
+            return False, f"Erro ao remover servico (code={c_delete}): {o_delete}"
+        if not _svc_wait_for("NOT_FOUND"):
+            return False, "Servico antigo nao foi removido do SCM dentro do prazo."
 
     _log.info(f"Instalando: {SVC_NAME} -> {bp_new}")
     c, o = _sc("create", SVC_NAME, "binPath=", bp_new,
@@ -210,11 +226,18 @@ def svc_install():
 def svc_uninstall():
     st = svc_status()
     if st == "NOT_FOUND": return False, "Servico nao instalado."
-    if st == "RUNNING": _sc("stop", SVC_NAME); time.sleep(2)
+    if st == "RUNNING":
+        c_stop, o_stop = _sc("stop", SVC_NAME)
+        _log.info(f"SERVICE_STOP command=sc.exe stop {SVC_NAME} code={c_stop} result={o_stop}")
+        if c_stop not in (0, 1062) or not _svc_wait_for("STOPPED"):
+            return False, f"Nao foi possivel parar o servico antes da remocao (code={c_stop}): {o_stop}"
     c, o = _sc("delete", SVC_NAME)
+    _log.info(f"SERVICE_DELETE command=sc.exe delete {SVC_NAME} code={c} result={o}")
     if c != 0:
-        if _denied(c, o): return False, "Acesso negado."
+        if _denied(c, o): return False, f"Acesso negado (code={c}): {o}"
         return False, f"Erro: {o}"
+    if not _svc_wait_for("NOT_FOUND"):
+        return False, "Servico nao foi removido do SCM dentro do prazo."
     _log.info("Servico desinstalado.")
     return True, f"Servico '{SVC_NAME}' desinstalado."
 
@@ -223,14 +246,13 @@ def svc_start():
     if st == "NOT_FOUND": return False, "Servico nao instalado."
     if st == "RUNNING":   return True,  "Servico ja em execucao."
     c, o = _sc("start", SVC_NAME)
+    _log.info(f"SERVICE_START command=sc.exe start {SVC_NAME} code={c} result={o}")
     if c not in (0, 1056):
-        if _denied(c, o): return False, "Acesso negado."
+        if _denied(c, o): return False, f"Acesso negado (code={c}): {o}"
         return False, f"Erro: {o}"
-    for _ in range(40):
-        time.sleep(0.5)
-        if svc_status() == "RUNNING":
-            _log.info("Servico iniciado.")
-            return True, f"Servico '{SVC_NAME}' iniciado!"
+    if _svc_wait_for("RUNNING"):
+        _log.info("Servico iniciado.")
+        return True, f"Servico '{SVC_NAME}' iniciado!"
     return False, "Timeout: nao ficou RUNNING em 20s."
 
 def svc_stop():
@@ -238,14 +260,13 @@ def svc_stop():
     if st == "NOT_FOUND": return False, "Servico nao instalado."
     if st == "STOPPED":   return True,  "Servico ja parado."
     c, o = _sc("stop", SVC_NAME)
+    _log.info(f"SERVICE_STOP command=sc.exe stop {SVC_NAME} code={c} result={o}")
     if c not in (0, 1062):
-        if _denied(c, o): return False, "Acesso negado."
+        if _denied(c, o): return False, f"Acesso negado (code={c}): {o}"
         return False, f"Erro: {o}"
-    for _ in range(40):
-        time.sleep(0.5)
-        if svc_status() == "STOPPED":
-            _log.info("Servico parado.")
-            return True, f"Servico '{SVC_NAME}' parado."
+    if _svc_wait_for("STOPPED"):
+        _log.info("Servico parado.")
+        return True, f"Servico '{SVC_NAME}' parado."
     return False, "Timeout."
 
 # ════════════════════════════════════════════════════════════
@@ -277,10 +298,32 @@ def port_open(port):
 # ════════════════════════════════════════════════════════════
 # Flask
 # ════════════════════════════════════════════════════════════
+def shutdown_flask_server():
+    global _FLASK_SERVER, _FLASK_THREAD
+    if _FLASK_SERVER is not None:
+        try:
+            _log.info("Solicitando shutdown do servidor Flask...")
+            _FLASK_SERVER.shutdown()
+        except Exception as e:
+            _log.warning(f"Shutdown do Flask falhou: {e}")
+        try:
+            _FLASK_SERVER.server_close()
+        except Exception as e:
+            _log.warning(f"server_close do Flask falhou: {e}")
+        _FLASK_SERVER = None
+
+    if _FLASK_THREAD is not None and _FLASK_THREAD.is_alive():
+        _FLASK_THREAD.join(timeout=10)
+    _FLASK_THREAD = None
+
+
 def start_flask():
+    global _FLASK_SERVER, _FLASK_THREAD
+    _FLASK_THREAD = threading.current_thread()
     try:
         from opcua_backend.api.routes import api as opc_api
         from flask import Flask, send_from_directory, jsonify, request
+        from werkzeug.serving import make_server
 
         app = Flask(__name__)
         app.config["JSON_SORT_KEYS"] = False
@@ -288,9 +331,12 @@ def start_flask():
 
         @app.after_request
         def cors(r):
-            r.headers["Access-Control-Allow-Origin"]  = "*"
-            r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
-            r.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
+            origin = request.headers.get("Origin")
+            if origin in ALLOWED_CORS_ORIGINS:
+                r.headers["Access-Control-Allow-Origin"] = origin
+                r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
+                r.headers["Access-Control-Allow-Headers"] = "Content-Type,Authorization"
+                r.headers["Vary"] = "Origin"
             return r
 
         @app.route("/api/service/status")
@@ -353,11 +399,19 @@ def start_flask():
                    else (jsonify({"error": "not found"}), 404)
 
         _log.info(f"Flask: http://0.0.0.0:{HTTP_PORT}")
-        app.run(host="0.0.0.0", port=HTTP_PORT, debug=False,
-                use_reloader=False, threaded=True)
+        _FLASK_SERVER = make_server("0.0.0.0", HTTP_PORT, app, threaded=True)
+        _FLASK_SERVER.serve_forever()
 
     except Exception as e:
         _log.error(f"Erro fatal: {e}", exc_info=True)
+    finally:
+        if _FLASK_SERVER is not None:
+            try:
+                _FLASK_SERVER.server_close()
+            except Exception:
+                pass
+            _FLASK_SERVER = None
+        _FLASK_THREAD = None
 
 # ════════════════════════════════════════════════════════════
 # Modo Servico Windows (pywin32)
@@ -381,20 +435,23 @@ def run_as_service():
             def SvcDoRun(self):
                 self.ReportServiceStatus(win32service.SERVICE_START_PENDING)
                 _log.info(f"Servico {SVC_NAME} iniciando...")
-                threading.Thread(target=start_flask, daemon=True, name="flask").start()
+                flask_thread = threading.Thread(target=start_flask, daemon=False, name="flask")
+                flask_thread.start()
                 for _ in range(60):
                     time.sleep(0.25)
                     if port_open(HTTP_PORT): break
                 self.ReportServiceStatus(win32service.SERVICE_RUNNING)
                 _log.info(f"Servico RUNNING em http://0.0.0.0:{HTTP_PORT}")
                 win32event.WaitForSingleObject(self._stop, win32event.INFINITE)
+                shutdown_flask_server()
+                if flask_thread.is_alive():
+                    flask_thread.join(timeout=10)
 
             def SvcStop(self):
                 self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
                 _log.info("Servico recebeu STOP.")
+                shutdown_flask_server()
                 win32event.SetEvent(self._stop)
-                def _exit(): time.sleep(SERVICE_SHUTDOWN_FORCE_TIMEOUT_SECONDS); os._exit(0)
-                threading.Thread(target=_exit, daemon=True).start()
 
             def SvcShutdown(self): self.SvcStop()
 

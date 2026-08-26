@@ -9,6 +9,7 @@ import concurrent.futures
 import datetime
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Dict, List, Optional
@@ -20,6 +21,11 @@ log = logging.getLogger("opcua.manager")
 # varios servidores, e ainda detecta sessao morta em tempo util para a UI (status
 # poll do frontend roda a cada 2s e refletira a mudanca no proximo ciclo dele).
 HEARTBEAT_INTERVAL_SECONDS = 20
+CONNECT_TIMEOUT_SECONDS = 10.0
+RUN_TIMEOUT_GRACE_SECONDS = 3.0
+RECONNECT_INITIAL_DELAY_SECONDS = 5.0
+RECONNECT_MAX_DELAY_SECONDS = 60.0
+RECONNECT_BACKOFF_MULTIPLIER = 2.0
 
 
 def _now() -> str:
@@ -493,17 +499,22 @@ class OpcUaServer:
         self._client: Optional[Client] = None
         self._lock      = threading.Lock()
         self.connected  = False
+        self.reconnecting = False
+        self.manual_disconnect = False
+        self.removed = False
         self._connecting = False  # T07: legado, mantém compatibilidade. T07.1: replace por _connect_lock
         self._connect_lock: Optional[asyncio.Lock] = None  # T07.1: asyncio.Lock para sincronizar conexões (criado no loop)
+        self._connect_task = None
         self.error      = ""
         self.last_error = ""    # v9.9.7: último erro da sessão OPC
         self.last_seen  = ""    # v9.9.7: timestamp da última operação bem-sucedida
 
     def to_dict(self) -> Dict:
         d = self.config.to_dict()
-        d["connected"]  = self.connected
-        d["lastError"]  = self.last_error   # v9.9.7: para o status endpoint
-        d["lastSeen"]   = self.last_seen    # v9.9.7: para o status endpoint
+        d["connected"]    = self.connected
+        d["reconnecting"] = self.reconnecting
+        d["lastError"]    = self.last_error   # v9.9.7: para o status endpoint
+        d["lastSeen"]     = self.last_seen    # v9.9.7: para o status endpoint
         if self.error:
             d["error"] = self.error
         return d
@@ -647,6 +658,9 @@ class ConnectionManager:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._heartbeat_future = None  # T06: concurrent.futures.Future da task central de heartbeat
+        self._reconnect_tasks: Dict[str, asyncio.Task] = {}
+        self._active_futures = set()
+        self._active_futures_condition = threading.Condition()
         self._shutdown_in_progress = False  # T08: Flag para coordenar shutdown
         self._shutdown_lock = threading.Lock()  # T08: Sincroniza acesso ao flag
         self._start_loop()
@@ -684,12 +698,57 @@ class ConnectionManager:
                 coro.close()
                 raise RuntimeError("Event loop is closed")
         
+        future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        with self._active_futures_condition:
+            self._active_futures.add(future)
         try:
-            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-            return future.result(timeout=30)
-        except Exception:
-            # Se houver exceção (timeout, loop encerrado, etc), coroutine já foi consumida
+            return future.result(timeout=CONNECT_TIMEOUT_SECONDS + RUN_TIMEOUT_GRACE_SECONDS)
+        except concurrent.futures.CancelledError:
+            with self._shutdown_lock:
+                if self._shutdown_in_progress:
+                    return None
             raise
+        except concurrent.futures.TimeoutError as exc:
+            # Cancelar no loop evita deixar a operação de conexão e o lock pendentes.
+            future.cancel()
+            try:
+                future.result(timeout=RUN_TIMEOUT_GRACE_SECONDS)
+            except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError):
+                pass
+            raise TimeoutError("OPC UA connection timed out") from exc
+        finally:
+            with self._active_futures_condition:
+                self._active_futures.discard(future)
+                self._active_futures_condition.notify_all()
+
+    def _cancel_active_futures(self):
+        """Cancela e aguarda Futures de operações externas antes do fechamento."""
+        with self._active_futures_condition:
+            futures = list(self._active_futures)
+
+        if not futures:
+            log.info("Shutdown: nenhum Future operacional pendente")
+            return
+
+        log.info(f"Shutdown: cancelando {len(futures)} Future(s) operacional(is)")
+        for future in futures:
+            if not future.done():
+                future.cancel()
+
+        deadline = time.monotonic() + 5.0
+        with self._active_futures_condition:
+            while self._active_futures:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._active_futures_condition.wait(timeout=remaining)
+
+        with self._active_futures_condition:
+            pending = len(self._active_futures)
+        if pending:
+            log.warning(f"Shutdown: {pending} Future(s) operacional(is) não terminaram em 5s")
+        else:
+            log.info("Shutdown: Futures operacionais cancelados")
 
     # ── Heartbeat (T06) — task central única, sem thread/loop novos ──
     async def _heartbeat_loop(self):
@@ -734,11 +793,10 @@ class ConnectionManager:
         
         log.info(f"Shutdown: desconectando {len(servers)} servidor(es)")
         
-        # Reúne coroutines de desconexão
-        tasks = []
-        for srv in servers:
-            if srv.connected:
-                tasks.append(self._async_disconnect(srv))
+        # Seleciona recursos que ainda precisam de cleanup, mesmo que o
+        # shutdown já tenha marcado o estado lógico como desconectado.
+        disconnect_servers = [s for s in servers if s.connected or s._client]
+        tasks = [self._async_disconnect(srv) for srv in disconnect_servers]
         
         if not tasks:
             log.info("Shutdown: nenhum servidor conectado")
@@ -751,7 +809,7 @@ class ConnectionManager:
                 timeout=10.0
             )
             # Log de resultados
-            for srv, result in zip([s for s in servers if s.connected], results):
+            for srv, result in zip(disconnect_servers, results):
                 if isinstance(result, BaseException):
                     log.warning(f"[SRV:{srv.config.name}] Disconnect error during shutdown: {result}")
                 else:
@@ -782,6 +840,18 @@ class ConnectionManager:
                 log.info("Shutdown: já em progresso")
                 return
             self._shutdown_in_progress = True
+
+        for srv in self._servers.values():
+            srv.manual_disconnect = True
+            srv.reconnecting = False
+            srv.removed = True
+            srv.connected = False
+
+        for server_id in list(self._reconnect_tasks.keys()):
+            self._cancel_reconnect_task(server_id)
+
+        # Futures aguardados por threads externas precisam terminar antes do loop.
+        self._cancel_active_futures()
         
         log.info("=" * 60)
         log.info("Shutdown ordenado iniciado")
@@ -983,6 +1053,7 @@ class ConnectionManager:
     def add_server(self, config: ServerConfig) -> OpcUaServer:
         srv = OpcUaServer(config)
         self._servers[config.server_id] = srv
+        log.info(f"SERVER_ADDED id={config.server_id} name={config.name} endpoint={config.endpoint_url}")
         log.info(f"Server added: {config.name} ({config.endpoint_url})")
         if config.auto_connect:
             threading.Thread(target=self._connect_safe,
@@ -990,13 +1061,35 @@ class ConnectionManager:
         return srv
 
     def remove_server(self, server_id: str):
-        srv = self._servers.pop(server_id, None)
-        if srv and srv.connected:
+        srv = self._servers.get(server_id)
+        if srv:
+            srv.removed = True
+            srv.manual_disconnect = True
+            srv.reconnecting = False
+            self._cancel_reconnect_task(server_id)
+            log.info(f"SERVER_STOPPING id={server_id}")
             try:
-                self._run(self._async_disconnect(srv))
-            except:
-                pass
+                self._run(self._async_remove_server(srv))
+            except Exception as e:
+                log.warning(f"Remove server cleanup failed [{server_id}]: {e}")
+            finally:
+                self._servers.pop(server_id, None)
+            log.info(f"SERVER_STOPPED id={server_id}")
+            log.info(f"SERVER_REMOVED id={server_id}")
         log.info(f"Server removed: {server_id}")
+
+    async def _async_remove_server(self, srv: OpcUaServer):
+        connect_task = srv._connect_task
+        current_task = asyncio.current_task()
+        if connect_task and connect_task is not current_task and not connect_task.done():
+            connect_task.cancel()
+            await asyncio.gather(connect_task, return_exceptions=True)
+
+        if srv._client or srv.connected:
+            await self._async_disconnect(srv)
+        else:
+            srv.connected = False
+            srv._client = None
 
     def update_server(self, server_id: str, data: dict) -> dict:
         """T07: Wrapper que roteia atualização através do event loop.
@@ -1023,6 +1116,74 @@ class ConnectionManager:
         log.info(f"Server updated: {cfg.server_id}")
         return srv.to_dict()
 
+    def _create_reconnect_task(self, srv: "OpcUaServer"):
+        server_id = srv.config.server_id
+        existing = self._reconnect_tasks.get(server_id)
+        if existing is not None:
+            if callable(getattr(existing, "done", None)) and not existing.done():
+                return None
+            self._reconnect_tasks.pop(server_id, None)
+
+        if self._loop is None or self._loop.is_closed():
+            return None
+        task = self._loop.create_task(self._reconnect_loop(srv))
+        self._reconnect_tasks[server_id] = task
+        return task
+
+    def _cancel_reconnect_task(self, server_id: str):
+        task = self._reconnect_tasks.get(server_id)
+        if task is None:
+            return
+        if callable(getattr(task, "done", None)) and not task.done():
+            task.cancel()
+        self._reconnect_tasks.pop(server_id, None)
+
+    def _begin_reconnect_if_needed(self, srv: "OpcUaServer"):
+        if self._shutdown_in_progress or srv.removed or srv.manual_disconnect:
+            return
+        if srv.reconnecting:
+            return
+        if self._reconnect_tasks.get(srv.config.server_id) is not None:
+            return
+        srv.reconnecting = True
+        srv.connected = False
+        self._create_reconnect_task(srv)
+        log.warning(f"[SRV:{srv.config.name}] SERVER_RECONNECTING id={srv.config.server_id}")
+
+    async def _reconnect_loop(self, srv: "OpcUaServer"):
+        delay = RECONNECT_INITIAL_DELAY_SECONDS
+        attempt = 0
+        try:
+            while True:
+                if self._shutdown_in_progress or srv.removed or srv.manual_disconnect:
+                    log.info(f"[SRV:{srv.config.name}] Reconnect cancelled by shutdown/remove/manual disconnect")
+                    break
+                if srv.connected:
+                    break
+                attempt += 1
+                log.warning(f"[SRV:{srv.config.name}] SERVER_RECONNECT_ATTEMPT #{attempt} waiting={delay:.0f}s")
+                try:
+                    await asyncio.sleep(delay)
+                except asyncio.CancelledError:
+                    log.info(f"[SRV:{srv.config.name}] Reconnect task cancelled")
+                    raise
+                if self._shutdown_in_progress or srv.removed or srv.manual_disconnect:
+                    break
+                try:
+                    await self._async_check_and_connect(srv)
+                except Exception as exc:
+                    log.error(f"[SRV:{srv.config.name}] SERVER_RECONNECT_FAILED attempt #{attempt}: {exc}")
+                if srv.connected:
+                    log.info(f"[SRV:{srv.config.name}] SERVER_RECONNECTED after {attempt} attempt(s)")
+                    break
+                delay = min(delay * RECONNECT_BACKOFF_MULTIPLIER, RECONNECT_MAX_DELAY_SECONDS)
+        except asyncio.CancelledError:
+            log.info(f"[SRV:{srv.config.name}] Reconnect loop cancelled")
+            raise
+        finally:
+            self._reconnect_tasks.pop(srv.config.server_id, None)
+            srv.reconnecting = False
+
     async def _check_heartbeat(self, srv: "OpcUaServer") -> bool:
         """F2: Lê ServerState (i=2258) para verificar sessão ativa.
         Retorna True se servidor responde, False se sessão morta.
@@ -1045,9 +1206,12 @@ class ConnectionManager:
             if srv._client is not client:
                 return False  # _client ja trocado/desconectado — nao sobrescrever estado novo
             err_str = str(e) or repr(e)
-            srv.connected  = False
+            srv.connected = False
+            srv._client = None
+            srv.manual_disconnect = False
             srv.last_error = err_str
             log.warning(f"[SRV:{srv.config.name}] Heartbeat failed: {err_str}")
+            self._begin_reconnect_if_needed(srv)
             return False
 
     def get_status(self) -> List[Dict]:
@@ -1056,10 +1220,11 @@ class ConnectionManager:
         Timeout automático removido — heartbeat via _check_heartbeat() é o mecanismo correto."""
         return [
             {
-                "id":        srv.config.server_id,
-                "connected": srv.connected,
-                "lastError": srv.last_error,
-                "lastSeen":  srv.last_seen,
+                "id":          srv.config.server_id,
+                "connected":   srv.connected,
+                "reconnecting": srv.reconnecting,
+                "lastError":   srv.last_error,
+                "lastSeen":    srv.last_seen,
             }
             for srv in self._servers.values()
         ]
@@ -1081,18 +1246,21 @@ class ConnectionManager:
         - Slow path: delega à coroutine que adquire lock atomicamente
         """
         srv = self._get_or_raise(server_id)
-        
-        # Fast path: se já conectado, não faz nada
+        srv.manual_disconnect = False
+        srv.removed = False
+        self._cancel_reconnect_task(server_id)
+        srv.reconnecting = False
+
         if srv.connected:
             return
-        
-        # Delega ao event loop para check+set atômico com lock
+
         self._run(self._async_check_and_connect(srv))
 
     def disconnect(self, server_id: str):
         srv = self._get_or_raise(server_id)
-        # T07.1: não desconecta se já está desconectado
-        # (_connecting não é mais checado aqui, o disconnect espera a conexão no loop)
+        srv.manual_disconnect = True
+        srv.reconnecting = False
+        self._cancel_reconnect_task(server_id)
         if not srv.connected:
             return
         self._run(self._async_disconnect(srv))
@@ -1120,14 +1288,25 @@ class ConnectionManager:
         if srv._connect_lock is None:
             srv._connect_lock = asyncio.Lock()
         
-        async with srv._connect_lock:
+        acquired = False
+        srv._connect_task = asyncio.current_task()
+        try:
+            await asyncio.wait_for(
+                srv._connect_lock.acquire(),
+                timeout=CONNECT_TIMEOUT_SECONDS,
+            )
+            acquired = True
+
             # Double-check: outro coroutine pode ter conectado enquanto aguardávamos o lock
             if srv.connected:
                 return
-            
-            # Agora somos o ÚNICO a conectar este servidor
-            # (outros estão bloqueados no await acima)
+
+            # Agora somos o ÚNICO a conectar este servidor.
             await self._async_connect(srv)
+        finally:
+            if acquired:
+                srv._connect_lock.release()
+            srv._connect_task = None
 
     async def _async_connect(self, srv: OpcUaServer):
         # T07: captura config uma única vez para evitar leitura inconsistente (R2)
@@ -1141,7 +1320,9 @@ class ConnectionManager:
             security_mode=srv.config.security_mode,
             cert_profile=srv.config.cert_profile,
         )
+        log.info(f"SERVER_CONNECTING id={cfg.server_id} endpoint={cfg.endpoint_url}")
         log.info(f"Connecting: {cfg.name} ({cfg.endpoint_url})")
+        client = None
         try:
             import os
             from asyncua.crypto.uacrypto import load_certificate, load_private_key
@@ -1157,7 +1338,10 @@ class ConnectionManager:
                 # Tentativa sem segurança
                 try:
                     log.info("Tentando conexao sem seguranca (None)...")
-                    client = Client(url=cfg.endpoint_url)
+                    client = Client(
+                        url=cfg.endpoint_url,
+                        timeout=CONNECT_TIMEOUT_SECONDS,
+                    )
                     if cfg.username:
                         client.set_user(cfg.username)
                         client.set_password(cfg.password or "")
@@ -1167,6 +1351,7 @@ class ConnectionManager:
                     srv.error      = ""
                     srv.last_seen  = _now()  # timestamp de conexão
                     srv.last_error = ""  # limpar ao conectar
+                    log.info(f"SERVER_CONNECTED id={cfg.server_id}")
                     log.info(f"Conectado (None security): {cfg.name}")
                     return
                 except Exception as e1:
@@ -1176,7 +1361,10 @@ class ConnectionManager:
 
             # Basic256Sha256 + SignAndEncrypt
             log.info("Tentando Basic256Sha256 + SignAndEncrypt...")
-            client = Client(url=cfg.endpoint_url)
+            client = Client(
+                url=cfg.endpoint_url,
+                timeout=CONNECT_TIMEOUT_SECONDS,
+            )
             client.application_uri = app_uri   # dinâmico: urn:<hostname>:IaOpcUaClient
             if cfg.username:
                 client.set_user(cfg.username)
@@ -1189,6 +1377,7 @@ class ConnectionManager:
             srv._client  = client
             srv.connected = True
             srv.error    = ""
+            log.info(f"SERVER_CONNECTED id={cfg.server_id}")
             log.info(f"Conectado (Basic256Sha256): {cfg.name}")
 
         except __import__("asyncio").CancelledError as e:
@@ -1197,12 +1386,24 @@ class ConnectionManager:
             _ctx = e.__context__ or e.__cause__
             _msg = (str(_ctx) or repr(_ctx)) if _ctx else "Operation cancelled"
             srv.connected  = False
+            if client is not None:
+                try:
+                    client.disconnect_socket()
+                except Exception:
+                    pass
+            srv._client = None
             srv.error      = _msg
             srv.last_error = _msg
             log.error(f"[SRV:{cfg.name}] Connection cancelled: {_msg}")
-            raise Exception(_msg)
+            raise
         except Exception as e:
             srv.connected  = False
+            if client is not None:
+                try:
+                    client.disconnect_socket()
+                except Exception:
+                    pass
+            srv._client = None
             # v9.9.7: desempacotar __cause__ para revelar erro real
             _msg = str(e) or repr(e)
             if e.__cause__ and (not _msg or 'timeout' in _msg.lower()):
@@ -1408,9 +1609,9 @@ class ConnectionManager:
                 # B: timestamp — SourceTimestamp > ServerTimestamp > _now()
                 _ts = dv.SourceTimestamp or dv.ServerTimestamp
                 if _ts:
-                    ts_str = _ts.replace(tzinfo=None).isoformat(timespec="milliseconds")
+                    ts_str = _ts.isoformat(timespec="microseconds")
                 else:
-                    ts_str = _now()  # nunca vazio
+                    ts_str = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
                 # T07: revalida client antes de escrever estado (como em _check_heartbeat)
                 if srv._client is client:
                     srv.last_seen = _now()

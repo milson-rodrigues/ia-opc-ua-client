@@ -392,7 +392,7 @@ td.tpath{color:var(--t2);font-size:10.5px}
 .ctx-sep{height:1px;background:var(--border);margin:3px 0}
 /* v6: abas Data Access View */
 /* dav-tabs CSS removido v7.8.2 — usar ctr-tabs */
-.lresizer{height:4px;background:var(--border);cursor:row-resize;flex-shrink:0;transition:background .15s}
+.lresizer{height:6px;background:var(--border);cursor:row-resize;flex-shrink:0;transition:background .15s;position:relative}
 .lresizer:hover{background:var(--acc)}
 .svc-row{display:flex;align-items:center;gap:6px;margin-bottom:5px}
 .svc-lbl{font-size:10px;color:var(--t3);text-transform:uppercase;letter-spacing:.05em}
@@ -1435,14 +1435,10 @@ function parseTs(ts){
 function formatTime(ts){
   const d = parseTs(ts);
   if(!d) return '—';
-  // Formato industrial: dd/MM/yyyy HH:mm:ss.SSS
   const z2 = n => ('0'+n).slice(-2);
-  const z3 = n => ('00'+n).slice(-3);
-  const date = `${z2(d.getDate())}/${z2(d.getMonth()+1)}/${d.getFullYear()}`;
-  const time = `${z2(d.getHours())}:${z2(d.getMinutes())}:${z2(d.getSeconds())}.${z3(d.getMilliseconds())}`;
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  return sameDay ? time : `${date} ${time}`;
+  const fraction = (String(ts).match(/\.(\d{1,6})/)?.[1]||'').padEnd(6,'0').slice(0,6) || '000000';
+  return `${d.getUTCFullYear()}-${z2(d.getUTCMonth()+1)}-${z2(d.getUTCDate())} `+
+    `${z2(d.getUTCHours())}:${z2(d.getUTCMinutes())}:${z2(d.getUTCSeconds())}-${fraction}`;
 }
 
 // Quality badge com dot colorido
@@ -1629,7 +1625,7 @@ async function doStart(){
     toast(r.message,r.success?'ok':'error');
     if(!r.success) handleOpcError(r.message||extractOpcError(r), null); // v9.9.4: erro no Logger
     fetchSvc();
-  }catch(e){toast(e.message,'error');handleOpcError(e,null);}
+  }catch(e){const msg='API indisponivel: '+(e.message||'falha de rede');toast(msg,'error');handleOpcError(msg,null);}
 }
 async function doStop(){
   try{
@@ -1637,7 +1633,7 @@ async function doStop(){
     toast(r.message,r.success?'ok':'warn');
     if(!r.success) handleOpcError(r.message||extractOpcError(r), null);
     fetchSvc();
-  }catch(e){toast(e.message,'error');handleOpcError(e,null);}
+  }catch(e){const msg='API indisponivel: '+(e.message||'falha de rede');toast(msg,'error');handleOpcError(msg,null);}
 }
 async function doInstall(){
   try{
@@ -1645,7 +1641,7 @@ async function doInstall(){
     toast(r.message,r.success?'ok':'error');
     if(!r.success) handleOpcError(r.message||extractOpcError(r), null);
     fetchSvc();
-  }catch(e){toast(e.message,'error');handleOpcError(e,null);}
+  }catch(e){const msg='API indisponivel: '+(e.message||'falha de rede');toast(msg,'error');handleOpcError(msg,null);}
 }
 async function doUninst(){
   if(!confirm('Desinstalar IaOpcUaClient?'))return;
@@ -1654,7 +1650,7 @@ async function doUninst(){
     toast(r.message,r.success?'ok':'warn');
     if(!r.success) handleOpcError(r.message||extractOpcError(r), null);
     fetchSvc();
-  }catch(e){toast(e.message,'error');handleOpcError(e,null);}
+  }catch(e){const msg='API indisponivel: '+(e.message||'falha de rede');toast(msg,'error');handleOpcError(msg,null);}
 }
 
 // ══════════════════════════════════════════════
@@ -1763,6 +1759,42 @@ function clearTreeSelection(){
 // v9.9.5: rastrear estado anterior de conexão para detectar quedas
 // Sem reconexão automática — apenas notificação (seguro para uso industrial)
 const _prevConnected = {}; // { srvId: boolean }
+const SERVER_PREFS_KEY = 'iaopcua.servers.config';
+let _serverPrefsBootstrapped = false;
+
+function persistServerPreferences(){
+  const servers=S.servers.map(s=>({
+    serverId:s.id||s.serverId||'',name:s.name||'',endpointUrl:s.endpointUrl||'',
+    username:s.username||null,securityMode:s.securityMode||'auto',
+    autoConnect:!!s.autoConnect,certProfile:s.certProfile||'default',
+  })).filter(s=>s.endpointUrl);
+  localStorage.setItem(SERVER_PREFS_KEY,JSON.stringify(servers));
+}
+
+async function restoreServerPreferences(){
+  if(_serverPrefsBootstrapped) return;
+  _serverPrefsBootstrapped=true;
+  let saved;
+  try{ saved=JSON.parse(localStorage.getItem(SERVER_PREFS_KEY)||'[]'); }
+  catch{ localStorage.removeItem(SERVER_PREFS_KEY); return; }
+  if(!Array.isArray(saved)){
+    localStorage.removeItem(SERVER_PREFS_KEY);
+    return;
+  }
+  const seen=new Set();
+  for(const server of saved){
+    const endpoint=String(server.endpointUrl||server.endpoint||'').trim();
+    if(!endpoint||seen.has(endpoint)) continue;
+    seen.add(endpoint);
+    try{
+      await fetch(API.servers,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        serverId:server.serverId||undefined,name:server.name||endpoint,endpointUrl:endpoint,
+        username:server.username||undefined,securityMode:server.securityMode||'auto',
+        autoConnect:!!server.autoConnect,certProfile:server.certProfile||'default',
+      })});
+    }catch(e){ console.warn('[restoreServerPreferences]',e); }
+  }
+}
 
 function detectConnectionLoss(list){
   list.forEach(srv=>{
@@ -1782,7 +1814,12 @@ function detectConnectionLoss(list){
 async function loadServers(){
   try{
     const d=await(await fetch(API.servers)).json();
-    const list=d.data||[];
+    let list=d.data||[];
+    if(!list.length && !_serverPrefsBootstrapped){
+      await restoreServerPreferences();
+      const restored=await (await fetch(API.servers)).json();
+      list=restored.data||[];
+    }
     detectConnectionLoss(list); // v9.9.5: detectar quedas ANTES de atualizar S.servers
     // v10.0.3: merge cirúrgico — preserva campos DOM locais (_expanded, _childrenBuilt)
     list.forEach(ns=>{
@@ -1932,6 +1969,7 @@ async function loadServers(){
         if(av && av.id===view.id) renderTable();
       }
     });
+    persistServerPreferences();
   }catch(e){ console.error('loadServers:',e); }
 }
 
@@ -2040,6 +2078,7 @@ async function addServer(){
       _resetAddSrvForm();
       closeModal('mAddSrv');
       await loadServers();
+      persistServerPreferences();
       syncGlobalStatus(); // v9.9.7: atualizar g-dot após adicionar servidor
       // v9.9.4: se autoConnect ativo, garantir view após conectar
       const autoConn = document.getElementById('autoConn')?.checked;
@@ -2138,6 +2177,13 @@ async function withLoading(fn, label){
   } finally {
     hideLoading();
   }
+}
+
+function viewerLog(event, details={}){
+  fetch('/api/v1/viewer/events',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({event,details})
+  }).catch(()=>{});
 }
 
 // ══════════════════════════════════════════════
@@ -2698,7 +2744,7 @@ function exportCsv(){
     i+1,
     safe(t.name),safe(t.description||''),safe(t.opcType),safe(t.industrialType),
     formatValue(t.value),safe(t.nodeId),safe(t.path),
-    t.timestamp?new Date(t.timestamp).toISOString():'',
+    t.timestamp||'',
     safe(t.quality)
   ]);
   const csv=[headers.join(','),...rows.map(r=>r.join(','))].join('\n');
@@ -2719,6 +2765,7 @@ function addTag(info){
     return;
   }
   if(info.nodeId && view.tags.find(t=>t.nodeId===info.nodeId)){
+    viewerLog('VIEWER_TAG_DUPLICATE',{server:tagSrv,view:view.label||view.id||'',name:info.name||info.nodeId,nodeId:info.nodeId});
     toast('Tag já existe nesta view','warn');
     return;
   }
@@ -2740,6 +2787,9 @@ function addTag(info){
   view.tags.push(tag);
   reindexTags(view);
   renderTable();
+  if(!info._skipViewerLog){
+    viewerLog('VIEWER_TAG_ADD',{server:tagSrv,view:view.label||view.id||'',name:tag.name,nodeId:tag.nodeId,path:tag.path,result:'added'});
+  }
 }
 
 // ══════════════════════════════════════════════
@@ -2835,9 +2885,11 @@ function renderTable(){
 function removeTag(id){
   const view=getActiveView();
   if(!view) return;
+  const tag=view.tags.find(t=>t.id===id);
   view.tags=view.tags.filter(t=>t.id!==id);
   reindexTags(view);
   renderTable();
+  if(tag) viewerLog('VIEWER_TAG_REMOVE',{server:tag.srvId,view:view.label||view.id||'',name:tag.name,nodeId:tag.nodeId});
 }
 function deleteSelectedTags(){
   const view=getActiveView();
@@ -2848,6 +2900,7 @@ function deleteSelectedTags(){
   reindexTags(view);
   const chk=document.getElementById("chkAll");if(chk)chk.checked=false;
   renderTable();
+  viewerLog('VIEWER_TAG_REMOVE_BATCH',{server:view.srvId||'',view:view.label||view.id||'',count:n});
   toast(n+" tag"+(n>1?"s":"")+" removido"+(n>1?"s":""),"ok");
 }
 function filterTags(v){const view=getActiveView();if(view)view.filterTxt=v;renderTable();}
@@ -3119,24 +3172,53 @@ initResizer('rL','lpanel','left');
   const topPs   = psNodes[0];   // Servidores
   const botPs   = psNodes[psNodes.length-1]; // Endereços (fill)
   if(!topPs||!botPs) return;
-  let sy=0, sh=0;
+  const storageKey='iaopcua.sidebar.serversRatio';
+  const minRatio=0.2, maxRatio=0.8;
+  const clampRatio=ratio=>Math.max(minRatio,Math.min(maxRatio,ratio));
+  const savedRatio=Number.parseFloat(localStorage.getItem(storageKey));
+  let ratio=Number.isFinite(savedRatio)?clampRatio(savedRatio):0.5;
+  if(!Number.isFinite(savedRatio)) localStorage.removeItem(storageKey);
+  const availableHeight=()=>Math.max(0,
+    document.getElementById('lpanel').clientHeight-rz.offsetHeight-
+    [...document.getElementById('lpanel').children]
+      .filter(node=>node!==topPs&&node!==botPs&&node!==rz)
+      .reduce((total,node)=>total+node.offsetHeight,0));
+  const applyRatio=()=>{
+    const available=availableHeight();
+    topPs.style.flex='0 0 auto';
+    botPs.style.flex='0 0 auto';
+    topPs.style.height=`${available*ratio}px`;
+    botPs.style.height=`${available*(1-ratio)}px`;
+    topPs.style.minHeight='0';
+    botPs.style.minHeight='0';
+  };
+  applyRatio();
+  rz.title='Arraste para redimensionar Servidores e Endereços';
+  rz.setAttribute('role','separator');
+  rz.setAttribute('aria-orientation','horizontal');
+  rz.setAttribute('aria-valuemin','20');
+  rz.setAttribute('aria-valuemax','80');
+  rz.setAttribute('aria-valuenow',String(Math.round(ratio*100)));
+  let sy=0, startRatio=0, totalHeight=0;
   rz.addEventListener('mousedown', e=>{
-    sy=e.clientY; sh=topPs.offsetHeight;
+    sy=e.clientY;
     const mm=e2=>{
-      const delta = e2.clientY - sy;
-      const newH  = Math.max(60, Math.min(400, sh+delta));
-      topPs.style.height   = newH+'px';
-      topPs.style.maxHeight= newH+'px';
-      topPs.style.flexShrink='0';
+        ratio=clampRatio(startRatio+(e2.clientY-sy)/totalHeight);
+      applyRatio();
+      rz.setAttribute('aria-valuenow',String(Math.round(ratio*100)));
     };
     const mu=()=>{
       document.removeEventListener('mousemove',mm);
       document.removeEventListener('mouseup',mu);
+      localStorage.setItem(storageKey,String(ratio));
     };
+    totalHeight=availableHeight();
+    startRatio=totalHeight?topPs.offsetHeight/totalHeight:0.5;
     document.addEventListener('mousemove',mm);
     document.addEventListener('mouseup',mu);
     e.preventDefault();
   });
+  window.addEventListener('resize',applyRatio);
 })();
 
 // Clock
@@ -3269,7 +3351,7 @@ function _exportRowsToFile(rows, sep, filename){
 // ══════════════════════════════════════════════
 // v6: COLETA RECURSIVA DE NÓS
 // ══════════════════════════════════════════════
-async function collectNodesRecursively(srvId, n, collected=[], depth=0){
+async function collectNodesRecursively(srvId, n, collected=[], depth=0, errors=[]){
   if(depth > 12) return collected; // limite de profundidade
   // Adicionar o nó atual (apenas variáveis e nós com dado)
   collected.push({
@@ -3290,6 +3372,9 @@ async function collectNodesRecursively(srvId, n, collected=[], depth=0){
       if(!children){
         const r = await fetch(API.browse(srvId, n.nodeId));
         const d = await r.json();
+        if(!r.ok || !d.ok){
+          throw new Error(d.error || `Browse failed (${r.status})`);
+        }
         children = d.data || [];
         // Construir path e children nos filhos
         children.forEach(c=>{
@@ -3299,9 +3384,9 @@ async function collectNodesRecursively(srvId, n, collected=[], depth=0){
         n.children = children;
       }
       for(const child of children){
-        await collectNodesRecursively(srvId, child, collected, depth+1);
+        await collectNodesRecursively(srvId, child, collected, depth+1, errors);
       }
-    }catch(e){ /* filho sem filhos */ }
+    }catch(e){ errors.push({nodeId:n.nodeId,message:e.message||String(e)}); }
   }
   return collected;
 }
@@ -3310,24 +3395,56 @@ async function collectNodesRecursively(srvId, n, collected=[], depth=0){
 // v6: ADICIONAR NÓ + FILHOS RECURSIVAMENTE AO DAV
 // ══════════════════════════════════════════════
 async function addNodeRecursively(srvId, n){
-  const toAdd = await collectNodesRecursively(srvId, n);
-  const _av=getActiveView(); const existing = new Set(_av?_av.tags.map(t=>t.nodeId):[]);
-  let added = 0;
-  for(const item of toAdd){
-    if(!existing.has(item.nodeId)){
-      addTag({
-        srvId,
-        nodeId:         item.nodeId,
-        name:           item.name,
-        path:           item.path,
-        opcType:        item.opcType,
-        industrialType: item.industrialType,
-      });
-      added++;
-    }
+  if(window._recursiveAddInProgress){
+    viewerLog('VIEWER_RECURSIVE_ADD_ERROR',{operation:'start',server:srvId,nodeId:n.nodeId,message:'operation already in progress'});
+    toast('Adicao recursiva ja esta em andamento','warn');
+    return;
   }
-  // v7.9.5: sem activateViewer() — não resetar view ativa
-  toast(`${added} tag(s) adicionadas (${toAdd.length-added} duplicatas ignoradas)`,'ok');
+  window._recursiveAddInProgress = true;
+  const startedAt=performance.now();
+  viewerLog('VIEWER_RECURSIVE_ADD_START',{server:srvId,nodeId:n.nodeId,name:safeLabel(n),maxDepth:12});
+  try{
+    await withLoading(async()=>{
+      toast('Adicionando nos...','info');
+      showLoading('Buscando nos...');
+      const collectionErrors=[];
+      const toAdd = await collectNodesRecursively(srvId, n, [], 0, collectionErrors);
+      const _av=getActiveView(); const existing = new Set(_av?_av.tags.map(t=>t.nodeId):[]);
+      let added = 0;
+      let duplicates = 0;
+      let processed = 0;
+      for(const item of toAdd){
+        if(!existing.has(item.nodeId)){
+          addTag({
+            srvId,
+            nodeId:         item.nodeId,
+            name:           item.name,
+            path:           item.path,
+            opcType:        item.opcType,
+            industrialType: item.industrialType,
+            _skipViewerLog:true,
+          });
+          added++;
+        }else{
+          duplicates++;
+        }
+        processed++;
+        if(processed === toAdd.length || processed % 25 === 0){
+          showLoading(`Adicionando nos... ${processed}/${toAdd.length}`);
+          viewerLog('VIEWER_RECURSIVE_ADD_PROGRESS',{server:srvId,processed,total:toAdd.length,added,duplicates});
+        }
+      }
+      collectionErrors.forEach(error=>viewerLog('VIEWER_RECURSIVE_ADD_ERROR',{operation:'browse',server:srvId,nodeId:error.nodeId,message:error.message}));
+      viewerLog('VIEWER_RECURSIVE_ADD_COMPLETE',{server:srvId,total:toAdd.length,added,duplicates,errors:collectionErrors.length,durationMs:Math.round(performance.now()-startedAt)});
+      toast('Concluido','ok');
+      toast(`${added} tag(s) adicionadas (${toAdd.length-added} duplicatas ignoradas)`,'ok');
+    }, 'Adicionando nos...');
+  }catch(e){
+    viewerLog('VIEWER_RECURSIVE_ADD_ERROR',{operation:'addNodeRecursively',server:srvId,nodeId:n.nodeId,message:e.message||String(e),stack:e.stack||''});
+    toast(`Falha ao adicionar nos: ${e.message||e}`,'error');
+  }finally{
+    window._recursiveAddInProgress = false;
+  }
 }
 
 // ══════════════════════════════════════════════
@@ -3373,7 +3490,20 @@ function srvCtxMenu(e, srv){
       fn: ()=>{
         if(!confirm(`Deletar "${srv.name||id}"?`)) return;
         fetch(`/api/v1/servers/${encodeURIComponent(id)}`,{method:'DELETE'})
-          .then(()=>{ loadServers(); toast('Servidor removido','ok'); })
+          .then(async response=>{
+            if(!response.ok) throw new Error(`HTTP ${response.status}`);
+            try{
+              const saved=JSON.parse(localStorage.getItem(SERVER_PREFS_KEY)||'[]');
+              if(Array.isArray(saved)){
+                localStorage.setItem(SERVER_PREFS_KEY,JSON.stringify(
+                  saved.filter(server=>(server.serverId||'')!==id)
+                ));
+              }
+            }catch{}
+            await loadServers();
+            persistServerPreferences();
+            toast('Servidor removido','ok');
+          })
           .catch(e=>toast(e.message,'error'));
       }
     },
