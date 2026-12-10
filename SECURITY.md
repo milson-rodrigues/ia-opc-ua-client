@@ -24,7 +24,7 @@ Mantenha todos os segredos, chaves privadas e material de certificados fora do r
 
 ## Modelo de distribuição
 
-Este projeto é distribuído como aplicação portátil. O uso final não exige que o usuário manipule fontes, instale Python nem configure ambientes de desenvolvimento.
+Este projeto é distribuído como aplicação portátil. O uso final não exige que o usuário manipule fontes, instale runtimes externos (.NET, Node.js ou Python) nem configure ambientes de desenvolvimento.
 
 ## Responsabilidades de manutenção
 

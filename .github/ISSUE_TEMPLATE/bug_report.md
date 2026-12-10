@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a defect in IA OPC UA Client
+about: Report a defect in IA OPC Client
 title: ""
 labels: bug
 assignees: ""
@@ -9,7 +9,8 @@ assignees: ""
 ## Version
 
 - Project version:
-- Python version:
+- Target / Architecture (win-x64, win-x86, linux-x64, linux-arm64, osx-arm64, osx-x64):
+- Protocol (OPC UA / OPC DA / OPC A&E):
 - OS:
 
 ## Environment

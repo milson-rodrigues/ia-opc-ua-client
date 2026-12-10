@@ -1,56 +1,65 @@
-# Python
-.venv/
-venv/
-env/
-__pycache__/
-*.py[cod]
-*.pyo
-*.pyd
-*.pyc
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+# .NET
+bin/
+obj/
+*.user
+*.suo
+/publish/
 
-# Build and packaging
-_build/
-build/
+# Node / Vite
+node_modules/
 dist/
-*.spec
-*.egg-info/
-.eggs/
-*.whl
+.vite/
 
-# Logs and runtime output
-Logs/
-logs/
-*.log
+# Artefatos portateis e empacotamento
+/release/
+*.exe
+*.zip
+*.tar.gz
+*.dmg
 
-# IDE and editor
-.vscode/
-.idea/
-*.swp
-*.swo
-.DS_Store
-Thumbs.db
-
-# Local environment configuration
+# Seguranca e PKI (nunca versionar certificados, chaves ou segredos)
+pki/
+*.pem
+*.key
+*.pfx
+*.p12
+*.der
+*.cer
+*.crt
+*.csr
 .env
 .env.*
 *.env
+!.env.example
+_private/
 
-# Local OPC UA PKI material (must remain outside version control)
-pki/own/*/*.pem
-pki/own/*/*.der
-pki/own/*/*.key
-pki/own/*/*.crt
-pki/own/*/*.csr
-pki/own/*/*.pfx
-
-# Local generated runtime files
-config.json
+# Runtime, dados locais e logs
+/data/
+Logs/
+logs/
+*.log
+config.local.json
+appsettings.Local.json
+appsettings.*.local.json
 *.tmp
 *.bak
 
-# Private audit and PKCS#12 material
-_private/
-*.p12
+# Python residual (prevencao de retorno de artefatos v1)
+.venv/
+venv/
+_build/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# IDEs e editores
+.vscode/
+.vs/
+.idea/
+*.swp
+*.swo
+
+# Sistema operacional
+Thumbs.db
+.DS_Store

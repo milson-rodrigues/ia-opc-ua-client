@@ -1,6 +1,6 @@
 # Contribuição
 
-Obrigado pelo interesse em contribuir com o IA OPC UA Client.
+Obrigado pelo interesse em contribuir com o IA OPC Client.
 
 ## Fluxo principal
 
@@ -20,7 +20,7 @@ Para contribuidores e desenvolvedores, o fluxo de código e contribuição conti
 
 ### Usuário final
 
-Usuários finais devem usar o pacote publicado em Releases do GitHub e não precisam instalar Python ou manipular o código-fonte.
+Usuários finais devem usar o pacote portátil publicado em Releases do GitHub e não precisam instalar runtimes externos (.NET, Node.js ou Python) nem manipular o código-fonte.
 
 ### Desenvolvedor
 
@@ -37,7 +37,7 @@ Todas as contribuições devem ser enviadas por meio de pull request. Os mantene
 ## Padrões
 
 - Mantenha as alterações focadas e tecnicamente justificadas.
-- Preserve o comportamento existente do cliente OPC UA e da API web.
+- Preserve os contratos existentes dos clientes OPC (UA, DA e A&E) e da API local do Hub.
 - Não adicione material secreto, credenciais ou detalhes privados de infraestrutura.
 - Documente mudanças de comportamento quando relevante.
 - Valide os testes afetados ou verificações manuais antes da submissão.

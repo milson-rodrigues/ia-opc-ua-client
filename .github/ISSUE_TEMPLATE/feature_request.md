@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an enhancement for IA OPC UA Client
+about: Suggest an enhancement for IA OPC Client
 title: ""
 labels: enhancement
 assignees: ""
