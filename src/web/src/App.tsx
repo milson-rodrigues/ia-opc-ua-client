@@ -1,29 +1,50 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createAuthSession,
+  disconnectSession,
   extractAndStripBootstrapToken,
+  getAlarms,
   getHealth,
+  getSessions,
   getSystemInfo,
   HubApiError,
+  readTags,
   requestShutdown,
+  subscribeAlarms,
+  subscribeTags,
+  unsubscribeAlarms,
+  unsubscribeTags,
 } from './api/hubClient';
+import { createOpcRealtimeClient } from './api/opcSignalR';
+import { ConnectServerModal } from './components/ConnectServerModal';
 import { SessionGate } from './components/SessionGate';
 import { ShutdownDialog } from './components/ShutdownDialog';
 import { SidebarNav } from './components/SidebarNav';
 import { TopBar } from './components/TopBar';
 import type {
+  AlarmEvent,
+  BrowseNode,
+  ConnectionCredentials,
+  DiscoveredServer,
+  MonitoredTagItem,
   NavSectionId,
+  RealtimeStatus,
+  ServerSession,
   SessionPhase,
   SystemInfo,
+  TagValue,
   ThemeMode,
 } from './types/hub';
 import { AlarmsView } from './views/AlarmsView';
+import { CertificatesView } from './views/CertificatesView';
+import { DcomAssistantView } from './views/DcomAssistantView';
 import { ExplorerView } from './views/ExplorerView';
 import { MonitoringView } from './views/MonitoringView';
 import { ScannerView } from './views/ScannerView';
 import { SystemDiagnosticsView } from './views/SystemDiagnosticsView';
 
 const THEME_STORAGE_KEY = 'ia-opc-client-theme';
+const MAX_ALARM_EVENTS = 2000;
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -35,6 +56,10 @@ function getInitialTheme(): ThemeMode {
     // Ignore storage access errors in restricted contexts
   }
   return 'dark';
+}
+
+function makeTagKey(sessionId: string, nodeId: string): string {
+  return `${sessionId}::${nodeId}`;
 }
 
 export interface AppProps {
@@ -60,7 +85,28 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   const [shutdownSubmitting, setShutdownSubmitting] = useState(false);
   const [shutdownError, setShutdownError] = useState<string | null>(null);
 
+  // Operational state (Sessions, Monitoring, Alarms, Realtime SignalR, Connect Modal)
+  const [sessions, setSessions] = useState<ServerSession[]>([]);
+  const [selectedExplorerSessionId, setSelectedExplorerSessionId] = useState<
+    string | null
+  >(null);
+  const [monitoredTags, setMonitoredTags] = useState<MonitoredTagItem[]>([]);
+  const [alarms, setAlarms] = useState<AlarmEvent[]>([]);
+  const [subscribedAlarmSessions, setSubscribedAlarmSessions] = useState<
+    Record<string, boolean>
+  >({});
+  const [realtimeStatus, setRealtimeStatus] =
+    useState<RealtimeStatus>('disconnected');
+
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [connectTargetServer, setConnectTargetServer] =
+    useState<DiscoveredServer | null>(null);
+  const [connectInitialCreds, setConnectInitialCreds] =
+    useState<ConnectionCredentials | null>(null);
+
   const bootstrapStartedRef = useRef(false);
+  const sessionsRef = useRef<ServerSession[]>(sessions);
+  sessionsRef.current = sessions;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -70,6 +116,135 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       // Ignore storage access errors
     }
   }, [theme]);
+
+  const applyTagValues = useCallback((values: TagValue[]) => {
+    if (values.length === 0) return;
+    setMonitoredTags((prev) => {
+      const byKey = new Map(prev.map((item) => [item.key, item]));
+      for (const tv of values) {
+        const key = makeTagKey(tv.sessionId, tv.nodeId);
+        const existing = byKey.get(key);
+        if (existing) {
+          byKey.set(key, {
+            ...existing,
+            displayName: tv.displayName || existing.displayName,
+            latestValue: tv,
+          });
+        } else {
+          const session = sessionsRef.current.find(
+            (s) => s.sessionId === tv.sessionId,
+          );
+          byKey.set(key, {
+            key,
+            sessionId: tv.sessionId,
+            sessionDisplayName:
+              session?.displayName || session?.endpointOrProgId || tv.sessionId,
+            nodeId: tv.nodeId,
+            displayName: tv.displayName || tv.nodeId,
+            protocol: tv.protocol,
+            samplingIntervalMs: 1000,
+            latestValue: tv,
+          });
+        }
+      }
+      return Array.from(byKey.values());
+    });
+  }, []);
+
+  const mergeAlarmEvents = useCallback((incoming: AlarmEvent[]) => {
+    if (incoming.length === 0) return;
+    setAlarms((prev) => {
+      const seen = new Set<string>();
+      const merged: AlarmEvent[] = [];
+      for (const ev of [...incoming, ...prev]) {
+        if (seen.has(ev.eventId)) continue;
+        seen.add(ev.eventId);
+        merged.push(ev);
+        if (merged.length >= MAX_ALARM_EVENTS) break;
+      }
+      merged.sort(
+        (a, b) =>
+          new Date(b.occurredAtUtc).getTime() -
+          new Date(a.occurredAtUtc).getTime(),
+      );
+      return merged;
+    });
+  }, []);
+
+  const removeSessionLocally = useCallback((sessionId: string) => {
+    setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
+    setMonitoredTags((prev) => prev.filter((t) => t.sessionId !== sessionId));
+    setSubscribedAlarmSessions((prev) => {
+      if (!(sessionId in prev)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    setSelectedExplorerSessionId((prev) => (prev === sessionId ? null : prev));
+  }, []);
+
+  const upsertSession = useCallback(
+    (session: ServerSession) => {
+      if (session.state === 'disconnected') {
+        removeSessionLocally(session.sessionId);
+        return;
+      }
+      setSessions((prev) => {
+        const idx = prev.findIndex((s) => s.sessionId === session.sessionId);
+        if (idx === -1) {
+          return [...prev, session];
+        }
+        const copy = [...prev];
+        copy[idx] = session;
+        return copy;
+      });
+    },
+    [removeSessionLocally],
+  );
+
+  const refreshSessions = useCallback(async () => {
+    const list = await getSessions();
+    setSessions(list);
+  }, []);
+
+  // Connect SignalR and load active sessions once authenticated
+  useEffect(() => {
+    if (phase !== 'authenticated') {
+      return;
+    }
+
+    let cancelled = false;
+
+    void getSessions()
+      .then((list) => {
+        if (!cancelled) {
+          setSessions(list);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: sessions can be refreshed manually in Explorer
+      });
+
+    const realtime = createOpcRealtimeClient({
+      onTagValuesUpdated: applyTagValues,
+      onAlarmEventsReceived: mergeAlarmEvents,
+      onSessionStateChanged: upsertSession,
+      onStatusChanged: (status) => {
+        if (!cancelled) {
+          setRealtimeStatus(status);
+        }
+      },
+    });
+
+    void realtime.start();
+
+    return () => {
+      cancelled = true;
+      void realtime.stop();
+    };
+  }, [phase, applyTagValues, mergeAlarmEvents, upsertSession]);
 
   const fetchHubTelemetry = useCallback(async () => {
     const info = await getSystemInfo();
@@ -161,9 +336,14 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     try {
       await fetchHubTelemetry();
     } catch (error) {
-      if (error instanceof HubApiError && (error.status === 401 || error.status === 403)) {
+      if (
+        error instanceof HubApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
         setPhase('unauthorized');
-        setGateError('Sua sessão expirou. Informe o token do terminal para continuar.');
+        setGateError(
+          'Sua sessão expirou. Informe o token do terminal para continuar.',
+        );
       } else if (error instanceof HubApiError) {
         setRefreshError(error.detail ?? error.message);
         setHubHealthy(false);
@@ -184,7 +364,10 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       setShutdownDialogOpen(false);
       setPhase('shutdown');
     } catch (error) {
-      if (error instanceof HubApiError && (error.status === 401 || error.status === 403)) {
+      if (
+        error instanceof HubApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
         setShutdownDialogOpen(false);
         setPhase('unauthorized');
         setGateError('Sessão expirada antes de concluir o encerramento.');
@@ -196,6 +379,167 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     } finally {
       setShutdownSubmitting(false);
     }
+  };
+
+  const handleRequestConnect = (
+    server: DiscoveredServer | null,
+    credentials: ConnectionCredentials | null,
+  ) => {
+    setConnectTargetServer(server);
+    setConnectInitialCreds(credentials);
+    setConnectModalOpen(true);
+  };
+
+  const handleSessionConnected = (session: ServerSession) => {
+    upsertSession(session);
+    setSelectedExplorerSessionId(session.sessionId);
+    setConnectModalOpen(false);
+    setConnectTargetServer(null);
+    setActiveSection('explorer');
+  };
+
+  const handleDisconnectSession = async (sessionId: string) => {
+    await disconnectSession(sessionId);
+    removeSessionLocally(sessionId);
+  };
+
+  const subscribeAndRegisterTag = async (
+    session: ServerSession,
+    nodeId: string,
+    displayName: string,
+    samplingIntervalMs = 1000,
+  ) => {
+    await subscribeTags({
+      sessionId: session.sessionId,
+      nodeIds: [nodeId],
+      samplingIntervalMs,
+    });
+
+    const key = makeTagKey(session.sessionId, nodeId);
+    setMonitoredTags((prev) => {
+      if (prev.some((t) => t.key === key)) {
+        return prev;
+      }
+      return [
+        ...prev,
+        {
+          key,
+          sessionId: session.sessionId,
+          sessionDisplayName: session.displayName || session.endpointOrProgId,
+          nodeId,
+          displayName,
+          protocol: session.protocol,
+          samplingIntervalMs,
+          latestValue: null,
+        },
+      ];
+    });
+
+    // Perform an immediate initial read so the value shows up immediately
+    try {
+      const initialValues = await readTags({
+        sessionId: session.sessionId,
+        nodeIds: [nodeId],
+      });
+      applyTagValues(initialValues);
+    } catch {
+      // SignalR will deliver subsequent updates
+    }
+  };
+
+  const handleMonitorNode = async (session: ServerSession, node: BrowseNode) => {
+    await subscribeAndRegisterTag(
+      session,
+      node.nodeId,
+      node.displayName || node.nodeId,
+      1000,
+    );
+  };
+
+  const handleSubscribeManualNode = async (
+    session: ServerSession,
+    nodeId: string,
+    samplingIntervalMs: number,
+  ) => {
+    await subscribeAndRegisterTag(session, nodeId, nodeId, samplingIntervalMs);
+  };
+
+  const handleReadBatch = async () => {
+    const grouped = new Map<string, string[]>();
+    for (const item of monitoredTags) {
+      const list = grouped.get(item.sessionId) ?? [];
+      list.push(item.nodeId);
+      grouped.set(item.sessionId, list);
+    }
+
+    const results = await Promise.all(
+      Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
+        readTags({ sessionId, nodeIds }),
+      ),
+    );
+    applyTagValues(results.flat());
+  };
+
+  const handleUnsubscribeNode = async (item: MonitoredTagItem) => {
+    await unsubscribeTags({
+      sessionId: item.sessionId,
+      nodeIds: [item.nodeId],
+    });
+    setMonitoredTags((prev) => prev.filter((t) => t.key !== item.key));
+  };
+
+  const handleUnsubscribeAll = async () => {
+    const grouped = new Map<string, string[]>();
+    for (const item of monitoredTags) {
+      const list = grouped.get(item.sessionId) ?? [];
+      list.push(item.nodeId);
+      grouped.set(item.sessionId, list);
+    }
+    await Promise.all(
+      Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
+        unsubscribeTags({ sessionId, nodeIds }),
+      ),
+    );
+    setMonitoredTags([]);
+  };
+
+  const handleSubscribeAlarms = async (
+    sessionId: string,
+    areas: string[],
+    minSeverity: number,
+    maxBufferSize: number,
+  ) => {
+    await subscribeAlarms({
+      sessionId,
+      areas: areas.length > 0 ? areas : undefined,
+      minSeverity,
+      maxBufferSize,
+    });
+    setSubscribedAlarmSessions((prev) => ({ ...prev, [sessionId]: true }));
+    try {
+      const initialEvents = await getAlarms(sessionId);
+      mergeAlarmEvents(initialEvents);
+    } catch {
+      // Live SignalR feed remains active
+    }
+  };
+
+  const handleUnsubscribeAlarms = async (sessionId: string) => {
+    await unsubscribeAlarms(sessionId);
+    setSubscribedAlarmSessions((prev) => ({ ...prev, [sessionId]: false }));
+  };
+
+  const handleReloadAlarms = async (sessionId: string) => {
+    const history = await getAlarms(sessionId);
+    mergeAlarmEvents(history);
+  };
+
+  const handleSubscribeAlarmAreaFromExplorer = async (
+    session: ServerSession,
+    area: string,
+  ) => {
+    await handleSubscribeAlarms(session.sessionId, [area], 1, 1000);
+    setActiveSection('alarms');
   };
 
   if (phase !== 'authenticated' || !systemInfo) {
@@ -237,15 +581,64 @@ export function App({ initialSection = 'scanner' }: AppProps) {
           activeSection={activeSection}
           systemInfo={systemInfo}
           mobileOpen={mobileMenuOpen}
+          sessionCount={sessions.length}
+          monitoredCount={monitoredTags.length}
+          alarmCount={alarms.length}
           onSelectSection={setActiveSection}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
 
         <main id="main-content" className="main-workspace" tabIndex={-1}>
-          {activeSection === 'scanner' && <ScannerView systemInfo={systemInfo} />}
-          {activeSection === 'explorer' && <ExplorerView />}
-          {activeSection === 'monitoring' && <MonitoringView />}
-          {activeSection === 'alarms' && <AlarmsView systemInfo={systemInfo} />}
+          {activeSection === 'scanner' && (
+            <ScannerView
+              systemInfo={systemInfo}
+              onRequestConnect={handleRequestConnect}
+            />
+          )}
+
+          {activeSection === 'explorer' && (
+            <ExplorerView
+              sessions={sessions}
+              selectedSessionId={selectedExplorerSessionId}
+              onSelectSession={setSelectedExplorerSessionId}
+              onRefreshSessions={refreshSessions}
+              onDisconnectSession={handleDisconnectSession}
+              onOpenConnectModal={() => handleRequestConnect(null, null)}
+              onMonitorNode={handleMonitorNode}
+              onSubscribeAlarmArea={handleSubscribeAlarmAreaFromExplorer}
+              onRecordTagValues={applyTagValues}
+              onNavigateToMonitoring={() => setActiveSection('monitoring')}
+            />
+          )}
+
+          {activeSection === 'monitoring' && (
+            <MonitoringView
+              sessions={sessions}
+              monitoredTags={monitoredTags}
+              realtimeStatus={realtimeStatus}
+              onReadBatch={handleReadBatch}
+              onSubscribeManualNode={handleSubscribeManualNode}
+              onUnsubscribeNode={handleUnsubscribeNode}
+              onUnsubscribeAll={handleUnsubscribeAll}
+            />
+          )}
+
+          {activeSection === 'alarms' && (
+            <AlarmsView
+              systemInfo={systemInfo}
+              sessions={sessions}
+              alarms={alarms}
+              subscribedSessionIds={subscribedAlarmSessions}
+              onSubscribeAlarms={handleSubscribeAlarms}
+              onUnsubscribeAlarms={handleUnsubscribeAlarms}
+              onReloadAlarms={handleReloadAlarms}
+            />
+          )}
+
+          {activeSection === 'certificates' && <CertificatesView />}
+
+          {activeSection === 'dcom' && <DcomAssistantView />}
+
           {activeSection === 'system' && (
             <SystemDiagnosticsView
               systemInfo={systemInfo}
@@ -258,6 +651,15 @@ export function App({ initialSection = 'scanner' }: AppProps) {
           )}
         </main>
       </div>
+
+      <ConnectServerModal
+        open={connectModalOpen}
+        server={connectTargetServer}
+        systemInfo={systemInfo}
+        initialCredentials={connectInitialCreds}
+        onClose={() => setConnectModalOpen(false)}
+        onConnected={handleSessionConnected}
+      />
 
       <ShutdownDialog
         open={shutdownDialogOpen}

@@ -24,27 +24,9 @@
   </compatibility>
 
   <!--
-    ==========================================================================
-    Registration-Free COM (Side-by-Side) — Prepared for Delivery 3
-    ==========================================================================
-    When OPC proxy/stub DLLs are bundled under the portable "com\" folder next
-    to OpcClassicWorker.exe, declare <file> entries with their <comClass>,
-    <typelib>, and <comInterfaceExternalProxyStub> registrations below so COM
-    activation works without regsvr32 or global Windows Registry writes.
-
-    Example structure (uncomment and populate with exact CLSIDs/IIDs in Delivery 3):
-    <file name="com\opcproxy.dll">
-      <comInterfaceExternalProxyStub
-          name="IOPCServer"
-          iid="{39C13A4D-011E-11D0-9675-0020AFD8ADB3}"
-          proxyStubClsid32="{00020424-0000-0000-C000-000000000046}" />
-    </file>
-    <file name="com\opc_aeps.dll">
-      <comInterfaceExternalProxyStub
-          name="IOPCEventServer"
-          iid="{65168851-5783-11D1-84A0-00608CB8A7E9}"
-          proxyStubClsid32="{00020424-0000-0000-C000-000000000046}" />
-    </file>
-    ==========================================================================
+    Registration-Free COM (Side-by-Side) for OPC Classic proxy/stub DLLs
+    (opccomn_ps.dll, opcproxy.dll, opc_aeps.dll) is activated dynamically at
+    runtime via CreateActCtxW + ActivateActCtx using com\opc-regfree.manifest
+    when the DLLs are present, with automatic fallback to HKCR otherwise.
   -->
 </assembly>

@@ -56,6 +56,26 @@ export function formatLocalTimestamp(isoString: string): string {
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
 }
 
+export function formatLocalIsoOffset(date: Date): string {
+  const pad = (value: number, width = 2) => String(value).padStart(width, '0');
+  const offsetMinutes = -date.getTimezoneOffset();
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const absMinutes = Math.abs(offsetMinutes);
+  const offHours = pad(Math.floor(absMinutes / 60));
+  const offMins = pad(absMinutes % 60);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}${sign}${offHours}:${offMins}`;
+}
+
+export function formatTimestampByMode(
+  isoString: string | null | undefined,
+  mode: 'utc' | 'local',
+): string {
+  if (!isoString) return '—';
+  return mode === 'utc'
+    ? formatUtcTimestamp(isoString)
+    : formatLocalTimestamp(isoString);
+}
+
 export function formatUptime(startedAtUtc: string, nowMs: number = Date.now()): string {
   const startedMs = new Date(startedAtUtc).getTime();
   if (Number.isNaN(startedMs)) {

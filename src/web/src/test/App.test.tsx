@@ -446,16 +446,65 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     expect(screen.getAllByText(xssPayload).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('validates IP Scanner form, supports optional credentials notice, and navigates across all 5 workbench sections', async () => {
+  it('validates IP Scanner form, supports optional credentials notice, runs real scan, and navigates across all 7 workbench sections', async () => {
     const user = userEvent.setup();
 
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = getRequestUrl(input);
       if (url === '/api/system/info') {
         return jsonResponse(WINDOWS_SYSTEM_INFO, 200);
       }
       if (url === '/api/health') {
         return jsonResponse({ status: 'ok' }, 200);
+      }
+      if (url === '/api/sessions') {
+        return jsonResponse([], 200);
+      }
+      if (url === '/api/scan' && init?.method === 'POST') {
+        expect(init.credentials).toBe('include');
+        const headers = new Headers(init.headers);
+        expect(headers.get('X-Requested-With')).toBe('IaOpcClient');
+        return jsonResponse(
+          {
+            host: '192.168.10.50',
+            scannedAtUtc: '2026-12-10T12:05:00Z',
+            durationMs: 142,
+            servers: [],
+            protocolResults: [
+              {
+                protocol: 'opcUa',
+                status: 'ok',
+                durationMs: 80,
+                diagnosticMessage: null,
+                errorCode: null,
+              },
+            ],
+          },
+          200,
+        );
+      }
+      if (url === '/api/certificates') {
+        return jsonResponse([], 200);
+      }
+      if (url === '/api/diagnostics/dcom' && init?.method === 'POST') {
+        return jsonResponse(
+          {
+            os: 'Windows',
+            isWindows: true,
+            dcomSupported: true,
+            regFreeComStatus: 'OK',
+            comDlls: [],
+            opcEnumServiceStatus: 'Running',
+            kb5004442Level: 'PacketIntegrity',
+            targetHost: null,
+            tcpChecks: [],
+            workerExecutablePath: null,
+            portableComDirectory: null,
+            generatedFirewallScript: '# script',
+            checklist: [],
+          },
+          200,
+        );
       }
       throw new Error(`Unexpected request: ${url}`);
     });
@@ -483,17 +532,18 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
       '4840, 4841, 4843, 49320, 53530',
     );
 
-    // Submit valid scan preparation
+    // Submit valid real scan
     await user.click(screen.getByRole('button', { name: /Iniciar Scan/i }));
-    expect(screen.getByText(/Consulta preparada para/i)).toBeInTheDocument();
-    expect(screen.getByText('192.168.10.50')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/192\.168\.10\.50 · 142 ms/i)).toBeInTheDocument();
+    });
 
     // Theme toggle dark -> light -> dark
     expect(document.documentElement.dataset.theme).toBe('dark');
     await user.click(screen.getByRole('button', { name: /Alternar para tema claro/i }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    // Navigate through Explorer, Monitoring, and Alarms views
+    // Navigate through all remaining workbench sections
     await user.click(screen.getByRole('button', { name: /Servidores & Explorer/i }));
     expect(screen.getByRole('heading', { name: /Servidores & Explorer/i })).toBeInTheDocument();
 
@@ -503,5 +553,11 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
 
     await user.click(screen.getByRole('button', { name: /Alarmes & Eventos \(A&E\)/i }));
     expect(screen.getByRole('heading', { name: /Alarmes & Eventos \(OPC A&E\)/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Certificados \(PKI\)/i }));
+    expect(screen.getByRole('heading', { name: /Certificados OPC UA \(PKI\)/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Assistente DCOM/i }));
+    expect(screen.getByRole('heading', { name: /Assistente DCOM \(OPC DA \/ A&E\)/i })).toBeInTheDocument();
   });
 });

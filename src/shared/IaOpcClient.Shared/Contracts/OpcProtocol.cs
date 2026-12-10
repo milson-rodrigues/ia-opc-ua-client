@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace IaOpcClient.Shared.Contracts;
 
-[JsonConverter(typeof(JsonStringEnumConverter<OpcProtocol>))]
+[JsonConverter(typeof(CamelCaseStringEnumConverter<OpcProtocol>))]
 public enum OpcProtocol
 {
     OpcUa = 0,

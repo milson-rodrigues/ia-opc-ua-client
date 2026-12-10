@@ -128,6 +128,11 @@ if [[ "$RID" == win-* ]]; then
     -r "$RID" \
     --self-contained true \
     -o "$WORKERS_OUT"
+
+  if [[ -f "$WORKERS_OUT/com/opc-regfree.manifest" ]]; then
+    mkdir -p "$OUTPUT_DIR/com"
+    cp "$WORKERS_OUT/com/opc-regfree.manifest" "$OUTPUT_DIR/com/opc-regfree.manifest"
+  fi
 fi
 
 echo "==> Portable bundle ready at: $OUTPUT_DIR"

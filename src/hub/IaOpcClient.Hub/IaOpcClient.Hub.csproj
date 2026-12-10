@@ -7,6 +7,15 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Client" Version="1.5.378.196" />
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Configuration" Version="1.5.378.196" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IaOpcClient.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\shared\IaOpcClient.Shared\IaOpcClient.Shared.csproj" />
   </ItemGroup>
 </Project>

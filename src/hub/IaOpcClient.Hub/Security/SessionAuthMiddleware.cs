@@ -19,14 +19,17 @@ public sealed class SessionAuthMiddleware(
     public async Task InvokeAsync(HttpContext context)
     {
         var path = context.Request.Path;
-        if (!path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+        var isApiPath = path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase);
+        var isHubPath = path.StartsWithSegments("/hubs", StringComparison.OrdinalIgnoreCase);
+
+        if (!isApiPath && !isHubPath)
         {
             await next(context);
             return;
         }
 
         var isMutable = IsMutableMethod(context.Request.Method);
-        if (isMutable)
+        if (isMutable || isHubPath)
         {
             var originHeader = context.Request.Headers.Origin.FirstOrDefault();
             if (!string.IsNullOrEmpty(originHeader) && !IsAllowedOrigin(originHeader, context.Request))
@@ -51,7 +54,7 @@ public sealed class SessionAuthMiddleware(
             }
         }
 
-        if (IsPublicApiRoute(context.Request))
+        if (isApiPath && IsPublicApiRoute(context.Request))
         {
             await next(context);
             return;
@@ -73,7 +76,7 @@ public sealed class SessionAuthMiddleware(
             return;
         }
 
-        if (isMutable && authenticatedByCookie && !HasCsrfRequestProof(context.Request))
+        if (isMutable && authenticatedByCookie && !HasCsrfRequestProof(context.Request, allowSignalRXhr: isHubPath))
         {
             await WriteJsonErrorAsync(
                 context,
@@ -132,10 +135,16 @@ public sealed class SessionAuthMiddleware(
                string.Equals(fetchSite, "same-site", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool HasCsrfRequestProof(HttpRequest request)
+    private static bool HasCsrfRequestProof(HttpRequest request, bool allowSignalRXhr)
     {
         var requestedWith = request.Headers[RequestedWithHeaderName].FirstOrDefault();
         if (string.Equals(requestedWith, ExpectedRequestedWithValue, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (allowSignalRXhr &&
+            string.Equals(requestedWith, "XMLHttpRequest", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

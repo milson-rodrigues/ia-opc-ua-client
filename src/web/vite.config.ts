@@ -14,6 +14,12 @@ export default defineConfig({
         changeOrigin: false,
         secure: false,
       },
+      '/hubs': {
+        target: 'http://127.0.0.1:5080',
+        changeOrigin: false,
+        secure: false,
+        ws: true,
+      },
     },
   },
   build: {

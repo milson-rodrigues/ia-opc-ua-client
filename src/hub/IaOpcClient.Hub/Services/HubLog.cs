@@ -35,9 +35,36 @@ internal static partial class HubLog
     [LoggerMessage(Level = LogLevel.Debug, Message = "Error disposing OpcClassicWorker Process instance.")]
     public static partial void WorkerProcessDisposeError(ILogger logger, Exception exception);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "WorkerClassic stdout reader terminated unexpectedly.")]
+    public static partial void WorkerStdoutReaderError(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Error handling WorkerClassic notification '{Method}'.")]
+    public static partial void WorkerNotificationHandlerError(ILogger logger, string method, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "CreateProcessWithLogonW (LOGON_NETCREDENTIALS_ONLY) failed with Win32 error {ErrorCode}; falling back to default worker with COAUTHINFO credentials.")]
+    public static partial void WorkerNetCredentialsFallback(ILogger logger, int errorCode);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Shutdown requested via API.")]
     public static partial void ShutdownRequested(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Error while triggering application shutdown.")]
     public static partial void ShutdownTriggerError(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Regenerated own OPC UA application certificate (Thumbprint {Thumbprint}).")]
+    public static partial void OwnCertificateRegenerated(ILogger logger, string thumbprint);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to save rejected OPC UA server certificate.")]
+    public static partial void RejectedCertificateSaveError(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Connected OPC UA session {SessionId} to {Endpoint} ({SecuritySummary}).")]
+    public static partial void OpcUaSessionConnected(ILogger logger, string sessionId, string endpoint, string securitySummary);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Disconnected OPC UA session {SessionId}.")]
+    public static partial void OpcUaSessionDisconnected(ILogger logger, string sessionId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "OPC UA session {SessionId} KeepAlive faulted: {Status}.")]
+    public static partial void OpcUaSessionKeepAliveFault(ILogger logger, string sessionId, string status);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Failed to push SignalR notification '{EventName}'.")]
+    public static partial void SignalRBroadcastFailed(ILogger logger, string eventName, Exception exception);
 }

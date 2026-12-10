@@ -101,6 +101,13 @@ if ($Runtime -like 'win-*') {
     if ($LASTEXITCODE -ne 0) {
         throw "dotnet publish for OpcClassicWorker failed with exit code $LASTEXITCODE."
     }
+
+    $regFreeManifestSrc = Join-Path $workersOut 'com/opc-regfree.manifest'
+    if (Test-Path $regFreeManifestSrc) {
+        $rootComDir = Join-Path $outputDir 'com'
+        New-Item -ItemType Directory -Path $rootComDir -Force | Out-Null
+        Copy-Item -Path $regFreeManifestSrc -Destination (Join-Path $rootComDir 'opc-regfree.manifest') -Force
+    }
 }
 
 Write-Host "==> Portable bundle ready at: $outputDir" -ForegroundColor Green

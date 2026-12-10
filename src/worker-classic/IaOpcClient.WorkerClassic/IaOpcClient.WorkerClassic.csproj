@@ -9,6 +9,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="opc-regfree.manifest" Link="com\opc-regfree.manifest" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\shared\IaOpcClient.Shared\IaOpcClient.Shared.csproj" />
   </ItemGroup>
 </Project>

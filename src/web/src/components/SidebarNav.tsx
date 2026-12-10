@@ -5,6 +5,8 @@ import {
   Cpu,
   FolderTree,
   Radar,
+  ShieldCheck,
+  Wrench,
 } from 'lucide-react';
 import type { NavSectionId, SystemInfo } from '../types/hub';
 
@@ -12,6 +14,9 @@ interface SidebarNavProps {
   activeSection: NavSectionId;
   systemInfo: SystemInfo;
   mobileOpen: boolean;
+  sessionCount?: number;
+  monitoredCount?: number;
+  alarmCount?: number;
   onSelectSection: (section: NavSectionId) => void;
   onCloseMobile: () => void;
 }
@@ -20,7 +25,7 @@ interface NavItemDefinition {
   id: NavSectionId;
   label: string;
   icon: typeof Radar;
-  badge?: string;
+  staticBadge?: string;
   live?: boolean;
 }
 
@@ -29,13 +34,24 @@ const NAV_ITEMS: NavItemDefinition[] = [
   { id: 'explorer', label: 'Servidores & Explorer', icon: FolderTree },
   { id: 'monitoring', label: 'Monitoramento (UA / DA)', icon: Activity },
   { id: 'alarms', label: 'Alarmes & Eventos (A&E)', icon: BellRing },
-  { id: 'system', label: 'Sistema & Diagnóstico', icon: Cpu, badge: 'LIVE', live: true },
+  { id: 'certificates', label: 'Certificados (PKI)', icon: ShieldCheck },
+  { id: 'dcom', label: 'Assistente DCOM', icon: Wrench },
+  {
+    id: 'system',
+    label: 'Sistema & Diagnóstico',
+    icon: Cpu,
+    staticBadge: 'LIVE',
+    live: true,
+  },
 ];
 
 export function SidebarNav({
   activeSection,
   systemInfo,
   mobileOpen,
+  sessionCount = 0,
+  monitoredCount = 0,
+  alarmCount = 0,
   onSelectSection,
   onCloseMobile,
 }: SidebarNavProps) {
@@ -78,6 +94,44 @@ export function SidebarNav({
     }
   })();
 
+  const resolveBadge = (item: NavItemDefinition) => {
+    if (item.staticBadge) {
+      return { text: item.staticBadge, live: Boolean(item.live), title: undefined };
+    }
+    if (item.id === 'explorer' && sessionCount > 0) {
+      return {
+        text: String(sessionCount),
+        live: true,
+        title: `${sessionCount} sessão(ões) ativa(s)`,
+      };
+    }
+    if (item.id === 'monitoring' && monitoredCount > 0) {
+      return {
+        text: String(monitoredCount),
+        live: true,
+        title: `${monitoredCount} tag(s) monitorada(s)`,
+      };
+    }
+    if (item.id === 'alarms') {
+      if (!systemInfo.protocols.opcAe.supported) {
+        return {
+          text: 'OFF',
+          live: false,
+          title:
+            systemInfo.protocols.opcAe.reason ?? 'Indisponível nesta plataforma',
+        };
+      }
+      if (alarmCount > 0) {
+        return {
+          text: String(alarmCount),
+          live: true,
+          title: `${alarmCount} evento(s) recebidos`,
+        };
+      }
+    }
+    return null;
+  };
+
   return (
     <>
       {mobileOpen && (
@@ -99,8 +153,7 @@ export function SidebarNav({
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeSection === item.id;
-                const aeUnavailable =
-                  item.id === 'alarms' && !systemInfo.protocols.opcAe.supported;
+                const badge = resolveBadge(item);
 
                 return (
                   <li key={item.id}>
@@ -122,25 +175,16 @@ export function SidebarNav({
                         />
                         <span className="nav-item-label">{item.label}</span>
                       </span>
-                      {item.badge ? (
+                      {badge && (
                         <span
                           className={`nav-item-badge ${
-                            item.live ? 'nav-item-badge--live' : ''
+                            badge.live ? 'nav-item-badge--live' : ''
                           }`}
+                          title={badge.title}
                         >
-                          {item.badge}
+                          {badge.text}
                         </span>
-                      ) : aeUnavailable ? (
-                        <span
-                          className="nav-item-badge"
-                          title={
-                            systemInfo.protocols.opcAe.reason ??
-                            'Indisponível nesta plataforma'
-                          }
-                        >
-                          OFF
-                        </span>
-                      ) : null}
+                      )}
                     </button>
                   </li>
                 );

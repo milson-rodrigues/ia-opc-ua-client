@@ -2,6 +2,8 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IaOpcClient.Hub.Configuration;
+using IaOpcClient.Hub.Endpoints;
+using IaOpcClient.Hub.Hubs;
 using IaOpcClient.Hub.Security;
 using IaOpcClient.Hub.Services;
 using IaOpcClient.Shared.Paths;
@@ -38,12 +40,24 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
 });
 
+builder.Services.AddSignalR().AddJsonProtocol(options =>
+{
+    options.PayloadSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    options.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
+});
+
 builder.Services.AddSingleton(launchOptions);
 builder.Services.AddSingleton(portablePaths);
 builder.Services.AddSingleton<SessionTokenService>();
 builder.Services.AddSingleton<WorkerClassicHost>();
 builder.Services.AddSingleton<IWorkerClassicHost>(sp => sp.GetRequiredService<WorkerClassicHost>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<WorkerClassicHost>());
+builder.Services.AddSingleton<OpcUaCertificateService>();
+builder.Services.AddSingleton<OpcUaEngine>();
+builder.Services.AddSingleton<UnifiedScanService>();
+builder.Services.AddSingleton<UnifiedSessionManager>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<UnifiedSessionManager>());
+builder.Services.AddSingleton<DcomDiagnosticsService>();
 builder.Services.AddSingleton<SystemInfoService>();
 builder.Services.AddHostedService<BrowserLauncher>();
 
@@ -142,6 +156,9 @@ app.MapPost("/api/system/shutdown", (IHostApplicationLifetime lifetime, ILoggerF
         statusCode: StatusCodes.Status202Accepted);
 });
 
+app.MapOpcEndpoints();
+app.MapHub<OpcRealtimeHub>(OpcRealtimeHub.Route);
+
 if (webRootPath is not null)
 {
     var indexHtmlPath = Path.Combine(webRootPath, "index.html");
@@ -149,7 +166,8 @@ if (webRootPath is not null)
     {
         app.MapFallback("{*path:nonfile}", async (HttpContext context) =>
         {
-            if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase))
+            if (context.Request.Path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase) ||
+                context.Request.Path.StartsWithSegments("/hubs", StringComparison.OrdinalIgnoreCase))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity
+      type="win32"
+      name="IaOpcClient.OpcClassicProxyStubs"
+      version="2.0.0.0" />
+
+  <file name="opccomn_ps.dll">
+    <comInterfaceProxyStub name="IOPCShutdown" iid="{F31DFDE1-07B6-11D2-B2D8-0060083BA1FB}" />
+    <comInterfaceProxyStub name="IOPCCommon" iid="{F31DFDE2-07B6-11D2-B2D8-0060083BA1FB}" />
+    <comInterfaceProxyStub name="IOPCServerList" iid="{13486D50-4821-11D2-A494-3CB306C10000}" />
+    <comInterfaceProxyStub name="IOPCEnumGUID" iid="{55C382C8-21C7-4E88-96C1-BECFB1E3F483}" />
+    <comInterfaceProxyStub name="IOPCServerList2" iid="{9DD0B56C-AD9E-43EE-8305-487F3188BF7A}" />
+  </file>
+
+  <file name="opcproxy.dll">
+    <comInterfaceProxyStub name="IOPCServer" iid="{39C13A4D-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCBrowseServerAddressSpace" iid="{39C13A4F-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCGroupStateMgt" iid="{39C13A50-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCSyncIO" iid="{39C13A52-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCItemMgt" iid="{39C13A54-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCDataCallback" iid="{39C13A70-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCAsyncIO2" iid="{39C13A71-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCItemProperties" iid="{39C13A72-011E-11D0-9675-0020AFD8ADB3}" />
+    <comInterfaceProxyStub name="IOPCBrowse" iid="{39227004-A18F-4B57-8B0A-5235670F4468}" />
+    <comInterfaceProxyStub name="IOPCItemIO" iid="{85C0B427-2893-4CBC-BD78-E5FC5146F08F}" />
+  </file>
+
+  <file name="opc_aeps.dll">
+    <comInterfaceProxyStub name="IOPCEventServer" iid="{65168851-5783-11D1-84A0-00608CB8A7E9}" />
+    <comInterfaceProxyStub name="IOPCEventSubscriptionMgt" iid="{65168855-5783-11D1-84A0-00608CB8A7E9}" />
+    <comInterfaceProxyStub name="IOPCEventAreaBrowser" iid="{65168857-5783-11D1-84A0-00608CB8A7E9}" />
+    <comInterfaceProxyStub name="IOPCEventSink" iid="{6516885F-5783-11D1-84A0-00608CB8A7E9}" />
+  </file>
+</assembly>

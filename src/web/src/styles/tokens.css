@@ -93,6 +93,19 @@
   --signal-neutral-bg: rgba(148, 163, 184, 0.1);
   --signal-neutral-border: rgba(148, 163, 184, 0.22);
 
+  /* Protocol Badges (UA = cyan, DA = emerald, A&E = amber) */
+  --proto-ua-text: #56ccf2;
+  --proto-ua-bg: rgba(14, 165, 233, 0.14);
+  --proto-ua-border: rgba(56, 189, 248, 0.36);
+
+  --proto-da-text: #34d399;
+  --proto-da-bg: rgba(16, 185, 129, 0.13);
+  --proto-da-border: rgba(52, 211, 153, 0.34);
+
+  --proto-ae-text: #fbbf24;
+  --proto-ae-bg: rgba(245, 158, 11, 0.14);
+  --proto-ae-border: rgba(251, 191, 36, 0.36);
+
   --focus-ring: #38bdf8;
 }
 
@@ -144,6 +157,19 @@
   --signal-neutral-text: #475569;
   --signal-neutral-bg: rgba(100, 116, 139, 0.1);
   --signal-neutral-border: rgba(100, 116, 139, 0.26);
+
+  /* Protocol Badges (Light theme, >= 4.5:1 contrast) */
+  --proto-ua-text: #0369a1;
+  --proto-ua-bg: rgba(3, 105, 161, 0.1);
+  --proto-ua-border: rgba(3, 105, 161, 0.3);
+
+  --proto-da-text: #047857;
+  --proto-da-bg: rgba(4, 120, 87, 0.1);
+  --proto-da-border: rgba(4, 120, 87, 0.3);
+
+  --proto-ae-text: #92400e;
+  --proto-ae-bg: rgba(217, 119, 6, 0.12);
+  --proto-ae-border: rgba(217, 119, 6, 0.34);
 
   --focus-ring: #0369a1;
 }
