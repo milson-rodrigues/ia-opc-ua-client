@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  dotnet-test:
+    name: .NET 10 Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ windows-latest, ubuntu-latest ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore IaOpcClient.sln
+
+      - name: Build solution
+        run: dotnet build IaOpcClient.sln -c Release --no-restore
+
+      - name: Run tests
+        run: dotnet test IaOpcClient.sln -c Release --no-build --verbosity normal
+
+  web-build:
+    name: Web UI Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install, typecheck, test and build frontend
+        working-directory: src/web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run typecheck
+          npm test
+          npm run build
+
+  publish-matrix:
+    name: Portable Publish (${{ matrix.rid }})
+    needs: [ dotnet-test, web-build ]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: win-x86
+            os: windows-latest
+          - rid: linux-x64
+            os: ubuntu-latest
+          - rid: linux-arm64
+            os: ubuntu-latest
+          - rid: osx-arm64
+            os: macos-latest
+          - rid: osx-x64
+            os: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Publish Windows portable bundle
+        if: startsWith(matrix.rid, 'win-')
+        shell: pwsh
+        run: pwsh ./scripts/publish.ps1 -Runtime ${{ matrix.rid }} -Configuration Release
+
+      - name: Verify Windows portable bundle
+        if: startsWith(matrix.rid, 'win-')
+        shell: pwsh
+        run: |
+          $dir = "publish/${{ matrix.rid }}"
+          $required = @(
+            "$dir/IaOpcClient.exe",
+            "$dir/wwwroot/index.html",
+            "$dir/opcua.ico",
+            "$dir/workers/OpcClassicWorker.exe"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path $item)) {
+              throw "Missing required portable artifact: $item"
+            }
+          }
+
+      - name: Publish Unix portable bundle
+        if: "!startsWith(matrix.rid, 'win-')"
+        shell: bash
+        run: |
+          chmod +x scripts/publish.sh
+          ./scripts/publish.sh ${{ matrix.rid }} --configuration Release
+
+      - name: Verify Unix portable bundle
+        if: "!startsWith(matrix.rid, 'win-')"
+        shell: bash
+        run: |
+          DIR="publish/${{ matrix.rid }}"
+          test -x "$DIR/IaOpcClient"
+          test -f "$DIR/wwwroot/index.html"
+          test -f "$DIR/opcua.ico"

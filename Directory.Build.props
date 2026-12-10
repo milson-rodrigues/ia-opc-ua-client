@@ -1,0 +1,14 @@
+<Project>
+  <PropertyGroup>
+    <Version>2.0.0-dev</Version>
+    <InformationalVersion>2.0.0-dev</InformationalVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <Product>IA OPC Client</Product>
+    <Company>IA OPC Client</Company>
+  </PropertyGroup>
+</Project>

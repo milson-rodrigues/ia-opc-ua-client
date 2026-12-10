@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity
+      version="2.0.0.0"
+      name="IaOpcClient.WorkerClassic"
+      type="win32" />
+
+  <description>IA OPC Client v2 — Isolated OPC Classic (OPCEnum / DA / A&amp;E) COM/DCOM Worker</description>
+
+  <!-- Portable execution: never require administrator elevation -->
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges xmlns="urn:schemas-microsoft-com:asm.v3">
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <!-- Windows 10 / 11 compatibility -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+
+  <!--
+    ==========================================================================
+    Registration-Free COM (Side-by-Side) — Prepared for Delivery 3
+    ==========================================================================
+    When OPC proxy/stub DLLs are bundled under the portable "com\" folder next
+    to OpcClassicWorker.exe, declare <file> entries with their <comClass>,
+    <typelib>, and <comInterfaceExternalProxyStub> registrations below so COM
+    activation works without regsvr32 or global Windows Registry writes.
+
+    Example structure (uncomment and populate with exact CLSIDs/IIDs in Delivery 3):
+    <file name="com\opcproxy.dll">
+      <comInterfaceExternalProxyStub
+          name="IOPCServer"
+          iid="{39C13A4D-011E-11D0-9675-0020AFD8ADB3}"
+          proxyStubClsid32="{00020424-0000-0000-C000-000000000046}" />
+    </file>
+    <file name="com\opc_aeps.dll">
+      <comInterfaceExternalProxyStub
+          name="IOPCEventServer"
+          iid="{65168851-5783-11D1-84A0-00608CB8A7E9}"
+          proxyStubClsid32="{00020424-0000-0000-C000-000000000046}" />
+    </file>
+    ==========================================================================
+  -->
+</assembly>

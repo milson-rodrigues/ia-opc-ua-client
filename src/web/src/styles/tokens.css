@@ -1,0 +1,160 @@
+/*
+ * IA OPC Client v2 — Industrial Control Console Design Tokens
+ * Depth strategy: border-only + deliberate luminance steps (dark graphite default, anodized aluminum light mode).
+ * Zero external font CDNs: 100% air-gap / offline industrial subnet compatible.
+ */
+
+:root {
+  /* Typography */
+  --font-sans: 'Segoe UI', 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Roboto', 'Noto Sans', sans-serif;
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'SFMono-Regular', 'Consolas', 'Liberation Mono', ui-monospace, monospace;
+
+  /* Spacing scale (4px base) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Radius scale (concentric-aware) */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 9999px;
+
+  /* Z-index scale */
+  --z-topbar: 10;
+  --z-sidebar: 20;
+  --z-popover: 30;
+  --z-modal: 50;
+
+  /* Motion */
+  --dur-fast: 140ms;
+  --dur-normal: 200ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Layout dimensions */
+  --topbar-height: 56px;
+  --sidebar-width: 248px;
+}
+
+/* Dark theme (Default — Control Room Graphite Slate) */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --surface-canvas: #0b0e13;
+  --surface-rail: #0d1117;
+  --surface-panel: #121720;
+  --surface-elevated: #181f2b;
+  --surface-hover: #1d2635;
+  --surface-input: #090c10;
+  --surface-code: #0a0e14;
+  --surface-backdrop: rgba(4, 7, 12, 0.76);
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  /* Four-level text hierarchy (all >= 4.5:1 except decorative/disabled where appropriate) */
+  --text-primary: #eef2f8;
+  --text-secondary: #b6c2d3;
+  --text-tertiary: #8d9cb2;
+  --text-muted: #7b8ba3;
+
+  /* Industrial Instrument Accent (Precision Cyan-Blue) */
+  --accent-primary: #0ea5e9;
+  --accent-primary-hover: #38bdf8;
+  --accent-primary-ink: #04131c;
+  --accent-text: #56ccf2;
+  --accent-bg: rgba(14, 165, 233, 0.13);
+  --accent-border: rgba(56, 189, 248, 0.34);
+
+  /* IEC / SCADA Signal Colors */
+  --signal-ok: #22c55e;
+  --signal-ok-text: #4ade80;
+  --signal-ok-bg: rgba(34, 197, 94, 0.12);
+  --signal-ok-border: rgba(34, 197, 94, 0.32);
+
+  --signal-warn: #f59e0b;
+  --signal-warn-text: #fbbf24;
+  --signal-warn-bg: rgba(245, 158, 11, 0.12);
+  --signal-warn-border: rgba(245, 158, 11, 0.34);
+
+  --signal-danger: #ef4444;
+  --signal-danger-text: #f87171;
+  --signal-danger-bg: rgba(239, 68, 68, 0.14);
+  --signal-danger-border: rgba(239, 68, 68, 0.38);
+
+  --signal-neutral: #64748b;
+  --signal-neutral-text: #94a3b8;
+  --signal-neutral-bg: rgba(148, 163, 184, 0.1);
+  --signal-neutral-border: rgba(148, 163, 184, 0.22);
+
+  --focus-ring: #38bdf8;
+}
+
+/* Light theme (Optional — Engineering Bench Daylight) */
+[data-theme='light'] {
+  color-scheme: light;
+
+  --surface-canvas: #f2f5f8;
+  --surface-rail: #f7f9fb;
+  --surface-panel: #ffffff;
+  --surface-elevated: #f8fafc;
+  --surface-hover: #edf2f7;
+  --surface-input: #eef2f6;
+  --surface-code: #edf1f5;
+  --surface-backdrop: rgba(15, 23, 42, 0.48);
+
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-default: rgba(15, 23, 42, 0.15);
+  --border-strong: rgba(15, 23, 42, 0.26);
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-tertiary: #475569;
+  --text-muted: #5b6b80;
+
+  --accent-primary: #0369a1;
+  --accent-primary-hover: #075985;
+  --accent-primary-ink: #ffffff;
+  --accent-text: #0369a1;
+  --accent-bg: rgba(3, 105, 161, 0.09);
+  --accent-border: rgba(3, 105, 161, 0.28);
+
+  --signal-ok: #16a34a;
+  --signal-ok-text: #15803d;
+  --signal-ok-bg: rgba(22, 163, 74, 0.1);
+  --signal-ok-border: rgba(22, 163, 74, 0.3);
+
+  --signal-warn: #d97706;
+  --signal-warn-text: #92400e;
+  --signal-warn-bg: rgba(217, 119, 6, 0.11);
+  --signal-warn-border: rgba(217, 119, 6, 0.32);
+
+  --signal-danger: #dc2626;
+  --signal-danger-text: #b91c1c;
+  --signal-danger-bg: rgba(220, 38, 38, 0.1);
+  --signal-danger-border: rgba(220, 38, 38, 0.32);
+
+  --signal-neutral: #64748b;
+  --signal-neutral-text: #475569;
+  --signal-neutral-bg: rgba(100, 116, 139, 0.1);
+  --signal-neutral-border: rgba(100, 116, 139, 0.26);
+
+  --focus-ring: #0369a1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

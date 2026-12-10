@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>IaOpcClient.Hub</RootNamespace>
+    <AssemblyName>IaOpcClient</AssemblyName>
+    <ApplicationIcon Condition="$(RuntimeIdentifier.StartsWith('win')) or ('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows')))">..\..\..\assets\opcua.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\shared\IaOpcClient.Shared\IaOpcClient.Shared.csproj" />
+  </ItemGroup>
+</Project>

@@ -9,6 +9,7 @@ obj/
 node_modules/
 dist/
 .vite/
+src/hub/IaOpcClient.Hub/wwwroot/
 
 # Artefatos portateis e empacotamento
 /release/
