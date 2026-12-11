@@ -393,8 +393,13 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
     expect(csvOutput).toContain('78.45,uncertain,UncertainSubNormal');
     expect(csvOutput).toContain('2026-12-10T13:05:10.000Z');
 
-    // Unsubscribe tag
-    await user.click(screen.getByRole('button', { name: /Remover tag Line1\.Temp/i }));
+    // Unsubscribe tag via row selection + toolbar trash button + modal confirmation
+    await user.click(screen.getByLabelText(/Selecionar tag Line1\.Temp/i));
+    await user.click(screen.getByRole('button', { name: /Remover \(1\)/i }));
+    const removeDialog = screen.getByRole('dialog');
+    await user.click(
+      within(removeDialog).getByRole('button', { name: /Remover selecionadas/i }),
+    );
     await waitFor(() => {
       expect(unsubscribedCalled).toBe(true);
     });

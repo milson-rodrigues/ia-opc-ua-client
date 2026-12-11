@@ -861,32 +861,53 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     }
   };
 
-  const handleUnsubscribeNode = async (item: MonitoredTagItem) => {
-    let unexpectedError: unknown = null;
-    if (monitoringRunningRef.current && !item.paused) {
-      const [result] = await Promise.allSettled([
-        unsubscribeTags({
-          sessionId: item.sessionId,
-          nodeIds: [item.nodeId],
-        }),
-      ]);
-      if (
-        result.status === 'rejected' &&
-        !isSessionNotFoundError(result.reason)
-      ) {
-        unexpectedError = result.reason;
+  const handleUnsubscribeTags = async (items: MonitoredTagItem[]) => {
+    if (items.length === 0) {
+      return;
+    }
+
+    const grouped = new Map<string, string[]>();
+    if (monitoringRunningRef.current) {
+      for (const item of items) {
+        if (item.paused) continue;
+        const list = grouped.get(item.sessionId) ?? [];
+        list.push(item.nodeId);
+        grouped.set(item.sessionId, list);
       }
     }
+
+    let unexpectedError: unknown = null;
+    if (grouped.size > 0) {
+      const results = await Promise.allSettled(
+        Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
+          unsubscribeTags({ sessionId, nodeIds }),
+        ),
+      );
+      const firstUnexpected = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected' && !isSessionNotFoundError(result.reason),
+      );
+      if (firstUnexpected) {
+        unexpectedError = firstUnexpected.reason;
+      }
+    }
+
+    const keysToRemove = new Set(items.map((item) => item.key));
     setMonitoredTags((prev) => {
-      const next = prev.filter((t) => t.key !== item.key);
+      const next = prev.filter((t) => !keysToRemove.has(t.key));
       if (next.length === 0) {
         setMonitoringRunning(false);
       }
       return next;
     });
+
     if (unexpectedError !== null) {
       throw unexpectedError;
     }
+  };
+
+  const handleUnsubscribeNode = async (item: MonitoredTagItem) => {
+    await handleUnsubscribeTags([item]);
   };
 
   const handleUnsubscribeAll = async () => {
@@ -1048,6 +1069,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
               onReadBatch={handleReadBatch}
               onSubscribeManualNode={handleSubscribeManualNode}
               onUnsubscribeNode={handleUnsubscribeNode}
+              onRemoveTags={handleUnsubscribeTags}
               onUnsubscribeAll={handleUnsubscribeAll}
             />
           )}

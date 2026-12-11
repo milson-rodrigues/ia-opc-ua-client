@@ -1062,8 +1062,17 @@ describe('IA OPC Client v2 — Melhorias de UX e Refinamento Visual', () => {
       });
       expect(screen.queryByText('999.9')).not.toBeInTheDocument();
 
-      // Limpar clears all rows
+      // Deselect row so Limpar targets all rows, then confirm in modal
+      await user.click(
+        screen.getByRole('checkbox', {
+          name: /Selecionar tag ns=2;s=Reactor\.Formula/i,
+        }),
+      );
       await user.click(screen.getByRole('button', { name: /^Limpar$/i }));
+      const clearDialog = screen.getByRole('dialog');
+      await user.click(
+        within(clearDialog).getByRole('button', { name: /Limpar tudo/i }),
+      );
       await waitFor(() => {
         expect(
           screen.getByText(/Nenhuma tag na lista/i),
