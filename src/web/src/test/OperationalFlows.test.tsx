@@ -174,7 +174,7 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Scanner Unificado por IP/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Scanner de IP/i })).toBeInTheDocument();
     });
 
     await user.type(screen.getByLabelText(/IP ou Hostname alvo/i), '10.20.30.40');
@@ -348,7 +348,7 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
       expect(screen.getByTestId('explorer-node-value')).toHaveTextContent('78.45');
     });
 
-    // Subscribe to real-time monitoring and jump to Monitoring
+    // Add to Monitoring (starts in Parado without auto-subscribing) and jump to Monitoring
     await user.click(screen.getByRole('button', { name: /Monitorar em tempo real/i }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Abrir Monitoramento/i })).toBeInTheDocument();
@@ -359,8 +359,13 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
       expect(screen.getByRole('heading', { name: /Monitoramento \(UA \/ DA\)/i })).toBeInTheDocument();
     });
 
+    // Click Iniciar to subscribe and fetch live/initial values
+    await user.click(screen.getByRole('button', { name: /^Iniciar$/i }));
+
     // Uncertain value MUST be preserved and shown with Uncertain badge
-    expect(screen.getByText('78.45')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('78.45')).toBeInTheDocument();
+    });
     expect(screen.getByText('Uncertain')).toBeInTheDocument();
 
     // CSV/TSV export buttons enabled and trigger download
@@ -566,7 +571,13 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
 
     expect(screen.getByText('RPC/DCOM Endpoint Mapper')).toBeInTheDocument();
     expect(screen.getByText('PacketIntegrity (Enforced)')).toBeInTheDocument();
+
+    // Switch to Checklist tab
+    await user.click(screen.getByRole('tab', { name: /Checklist/i }));
     expect(screen.getByText('Habilitar RPC/DCOM na porta 135')).toBeInTheDocument();
+
+    // Switch to Script PowerShell tab
+    await user.click(screen.getByRole('tab', { name: /Script PowerShell/i }));
     expect(screen.getByTestId('dcom-firewall-script')).toHaveTextContent(
       'New-NetFirewallRule -DisplayName "IA OPC DCOM 135"',
     );
@@ -742,8 +753,13 @@ describe('IA OPC Client v2 — Fluxos Operacionais (UA + DA + A&E + PKI + DCOM)'
       expect(screen.getByText('Servidor Temporário')).toBeInTheDocument();
     });
 
-    // Disconnect locally first
-    await user.click(screen.getByRole('button', { name: /Desconectar Servidor Temporário/i }));
+    // Disconnect locally via server ⋮ menu
+    await user.click(
+      screen.getByRole('button', { name: /Ações do servidor Servidor Temporário/i }),
+    );
+    await user.click(
+      screen.getByRole('menuitem', { name: /Desconectar servidor/i }),
+    );
     await waitFor(() => {
       expect(screen.getByText(/Sem conexões ativas/i)).toBeInTheDocument();
     });

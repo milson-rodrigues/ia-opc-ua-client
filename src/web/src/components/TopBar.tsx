@@ -1,13 +1,5 @@
-import {
-  Cpu,
-  Menu,
-  Moon,
-  Power,
-  Radio,
-  Sun,
-  X,
-} from 'lucide-react';
-import type { ProtocolSupport, SystemInfo, ThemeMode } from '../types/hub';
+import { Menu, Moon, Power, Radio, Sun, X } from 'lucide-react';
+import type { SystemInfo, ThemeMode } from '../types/hub';
 
 interface TopBarProps {
   systemInfo: SystemInfo;
@@ -20,12 +12,6 @@ interface TopBarProps {
   onRequestShutdown: () => void;
 }
 
-interface ProtocolPillConfig {
-  id: 'opcUa' | 'opcDa' | 'opcAe';
-  label: string;
-  support: ProtocolSupport;
-}
-
 export function TopBar({
   systemInfo,
   hubHealthy,
@@ -36,12 +22,6 @@ export function TopBar({
   onToggleMobileMenu,
   onRequestShutdown,
 }: TopBarProps) {
-  const protocols: ProtocolPillConfig[] = [
-    { id: 'opcUa', label: 'OPC UA', support: systemInfo.protocols.opcUa },
-    { id: 'opcDa', label: 'OPC DA', support: systemInfo.protocols.opcDa },
-    { id: 'opcAe', label: 'OPC A&E', support: systemInfo.protocols.opcAe },
-  ];
-
   const hubStatusClass = isShuttingDown
     ? 'hub-status-pill hub-status-pill--danger'
     : hubHealthy === false
@@ -67,11 +47,19 @@ export function TopBar({
           type="button"
           className="mobile-menu-btn"
           onClick={onToggleMobileMenu}
-          aria-label={mobileMenuOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
+          aria-label={
+            mobileMenuOpen
+              ? 'Fechar menu de navegação'
+              : 'Abrir menu de navegação'
+          }
           aria-expanded={mobileMenuOpen}
           aria-controls="workbench-sidebar"
         >
-          {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+          {mobileMenuOpen ? (
+            <X size={18} aria-hidden="true" />
+          ) : (
+            <Menu size={18} aria-hidden="true" />
+          )}
         </button>
 
         <div className="brand-block">
@@ -79,70 +67,13 @@ export function TopBar({
             <Radio size={16} />
           </span>
           <div className="brand-title-group">
-            <span className="brand-name">{systemInfo.appName || 'IA OPC Client'}</span>
+            <span className="brand-name">
+              {systemInfo.appName || 'IA OPC Client'}
+            </span>
             <span className="version-tag" title="Versão do Hub">
               v{systemInfo.version}
             </span>
           </div>
-        </div>
-
-        <span
-          className="os-badge"
-          title={`${systemInfo.osDescription} (${systemInfo.runtimeIdentifier})`}
-        >
-          <Cpu size={13} aria-hidden="true" />
-          <span>
-            {systemInfo.os} / {systemInfo.architecture}
-          </span>
-        </span>
-      </div>
-
-      <div className="topbar-center">
-        <div
-          className="protocol-bus"
-          role="group"
-          aria-label="Disponibilidade de protocolos nesta plataforma"
-        >
-          {protocols.map(({ id, label, support }) => {
-            const reasonText =
-              support.reason ||
-              (support.supported
-                ? `${label} disponível nativamente neste sistema.`
-                : `${label} indisponível neste sistema operacional.`);
-            const tooltipId = `protocol-tip-${id}`;
-
-            return (
-              <div className="protocol-pill-wrap" key={id}>
-                <button
-                  type="button"
-                  className={`protocol-pill ${
-                    support.supported
-                      ? 'protocol-pill--active'
-                      : 'protocol-pill--disabled'
-                  }`}
-                  aria-describedby={tooltipId}
-                  aria-label={`${label}: ${support.supported ? 'disponível' : 'indisponível'}. ${reasonText}`}
-                  title={reasonText}
-                >
-                  <span
-                    className={`led ${support.supported ? 'led--ok' : 'led--muted'}`}
-                    aria-hidden="true"
-                  />
-                  <span>{label}</span>
-                </button>
-                <div
-                  id={tooltipId}
-                  role="tooltip"
-                  className="protocol-tooltip"
-                >
-                  <strong>
-                    {label} — {support.supported ? 'Disponível' : 'Indisponível'}
-                  </strong>
-                  <div>{reasonText}</div>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </div>
 

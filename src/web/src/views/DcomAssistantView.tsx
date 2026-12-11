@@ -11,16 +11,18 @@ import {
   Network,
   Play,
   ShieldAlert,
-  Wrench,
 } from 'lucide-react';
 import { HubApiError, runDcomDiagnostics } from '../api/hubClient';
 import type { DcomDiagnosticsResponse } from '../types/hub';
 import { triggerTextDownload } from '../utils/exportData';
 import { DEFAULT_OPC_UA_PORTS, parsePortList } from '../utils/formatters';
 
+type DcomTab = 'summary' | 'checklist' | 'script';
+
 export function DcomAssistantView() {
   const [targetHost, setTargetHost] = useState('');
   const [uaPortsInput, setUaPortsInput] = useState(DEFAULT_OPC_UA_PORTS);
+  const [activeTab, setActiveTab] = useState<DcomTab>('summary');
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -109,51 +111,32 @@ export function DcomAssistantView() {
   return (
     <section aria-labelledby="dcom-heading">
       <div className="view-header">
-        <div>
+        <div className="view-title-row">
           <h1 id="dcom-heading" className="view-title">
             Assistente DCOM (OPC DA / A&amp;E)
           </h1>
-          <p className="view-subtitle">
-            Diagnóstico local e remoto para OPC Classic: conectividade TCP (porta
-            135 + OPC UA), DLLs Reg-Free COM, serviço OPCEnum, endurecimento
-            KB5004442 e script PowerShell guiado.
-          </p>
+          <span
+            className="badge badge--accent"
+            title="Nunca altera o Windows, o registro COM/DCOM ou o firewall sozinho"
+          >
+            <ShieldAlert size={12} aria-hidden="true" />
+            <span>Somente leitura</span>
+          </span>
         </div>
       </div>
 
-      <div className="notice-banner notice-banner--info" role="note">
-        <ShieldAlert
-          size={16}
-          style={{ flexShrink: 0, marginTop: 1 }}
-          aria-hidden="true"
-        />
-        <div>
-          <strong>Operação 100% somente leitura:</strong> o IA OPC Client{' '}
-          <strong>nunca altera o Windows, o registro COM/DCOM ou o firewall sozinho</strong>.
-          Todos os comandos e o script PowerShell abaixo são apenas sugestões
-          auditáveis para execução manual pelo administrador.
-        </div>
-      </div>
-
-      {/* Diagnostic Trigger Form */}
+      {/* Compact Diagnostic Bar */}
       <form
         className="panel"
         onSubmit={(e) => void handleSubmit(e)}
         noValidate
         aria-label="Executar diagnóstico DCOM e conectividade TCP"
       >
-        <div className="panel-header">
-          <h2 className="panel-title">
-            <Wrench size={15} aria-hidden="true" />
-            <span>Parâmetros do Diagnóstico</span>
-          </h2>
-        </div>
         <div className="panel-body">
-          <div className="form-grid">
-            <div className="field col-6">
+          <div className="form-grid" style={{ alignItems: 'end' }}>
+            <div className="field col-5">
               <label htmlFor="dcom-target-host" className="field-label">
                 <span>IP ou Hostname alvo (opcional)</span>
-                <span className="field-hint">Deixe vazio para diagnóstico local</span>
               </label>
               <input
                 id="dcom-target-host"
@@ -161,44 +144,50 @@ export function DcomAssistantView() {
                 autoComplete="off"
                 spellCheck={false}
                 className="input input--mono"
-                placeholder="Ex.: 192.168.10.50 ou scada-srv01"
+                placeholder="Ex.: 192.168.10.50 (vazio = local)"
                 value={targetHost}
                 onChange={(e) => setTargetHost(e.target.value)}
                 disabled={loading}
               />
             </div>
 
-            <div className="field col-6">
+            <div className="field col-5">
               <label htmlFor="dcom-ua-ports" className="field-label">
-                <span>Portas OPC UA adicionais para teste TCP</span>
+                <span>Portas OPC UA (teste TCP)</span>
               </label>
-              <div className="toolbar-inline">
-                <input
-                  id="dcom-ua-ports"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  className="input input--mono"
-                  style={{ flex: 1 }}
-                  value={uaPortsInput}
-                  onChange={(e) => setUaPortsInput(e.target.value)}
-                  disabled={loading}
-                />
-                <button
-                  type="submit"
-                  className="btn btn--primary"
-                  disabled={loading}
-                >
-                  {loading ? (
-                    <Loader2 size={15} className="spin" aria-hidden="true" />
-                  ) : (
-                    <Play size={15} aria-hidden="true" />
-                  )}
-                  <span>{loading ? 'Diagnosticando…' : 'Executar diagnóstico'}</span>
-                </button>
-              </div>
+              <input
+                id="dcom-ua-ports"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                className="input input--mono"
+                value={uaPortsInput}
+                onChange={(e) => setUaPortsInput(e.target.value)}
+                disabled={loading}
+              />
+            </div>
+
+            <div className="field col-2">
+              <button
+                type="submit"
+                className="btn btn--primary"
+                style={{ width: '100%', minHeight: 40 }}
+                disabled={loading}
+              >
+                {loading ? (
+                  <Loader2 size={15} className="spin" aria-hidden="true" />
+                ) : (
+                  <Play size={15} aria-hidden="true" />
+                )}
+                <span>{loading ? 'Rodando…' : 'Executar diagnóstico'}</span>
+              </button>
             </div>
           </div>
+
+          <p className="field-hint" style={{ margin: '8px 0 0' }} role="note">
+            Operação 100% somente leitura: nunca altera o Windows, o registro
+            COM/DCOM ou o firewall sozinho.
+          </p>
         </div>
       </form>
 
@@ -210,218 +199,228 @@ export function DcomAssistantView() {
       )}
 
       {result && (
-        <>
-          {/* Summary Metrics */}
-          <div className="diag-summary-strip" aria-label="Resumo do diagnóstico DCOM">
-            <div className="diag-metric">
-              <span className="diag-metric-label">Plataforma &amp; DCOM</span>
-              <span className="diag-metric-value">{result.os}</span>
-              <span className="diag-metric-sub">
-                {result.dcomSupported
-                  ? 'Suporte DCOM nativo habilitado'
-                  : 'DCOM indisponível fora do Windows'}
-              </span>
-            </div>
+        <div className="panel">
+          <div className="tabs-bar" role="tablist" aria-label="Seções do Assistente DCOM">
+            <button
+              type="button"
+              role="tab"
+              id="dcom-tab-summary"
+              aria-selected={activeTab === 'summary'}
+              aria-controls="dcom-tabpanel"
+              className={`tab-btn ${activeTab === 'summary' ? 'tab-btn--active' : ''}`}
+              onClick={() => setActiveTab('summary')}
+            >
+              <Network size={15} aria-hidden="true" />
+              <span>Resumo &amp; Rede</span>
+            </button>
 
-            <div className="diag-metric">
-              <span className="diag-metric-label">Reg-Free COM</span>
-              <span className="diag-metric-value">{result.regFreeComStatus}</span>
-              <span className="diag-metric-sub">
-                Proxy/Stub portáteis em <span className="mono">com/</span>
-              </span>
-            </div>
+            <button
+              type="button"
+              role="tab"
+              id="dcom-tab-checklist"
+              aria-selected={activeTab === 'checklist'}
+              aria-controls="dcom-tabpanel"
+              className={`tab-btn ${activeTab === 'checklist' ? 'tab-btn--active' : ''}`}
+              onClick={() => setActiveTab('checklist')}
+            >
+              <ClipboardCheck size={15} aria-hidden="true" />
+              <span>Checklist ({result.checklist.length})</span>
+            </button>
 
-            <div className="diag-metric">
-              <span className="diag-metric-label">Serviço OPCEnum</span>
-              <span className="diag-metric-value">{result.opcEnumServiceStatus}</span>
-              <span className="diag-metric-sub">
-                Enumeração de servidores OPC DA / A&amp;E
-              </span>
-            </div>
-
-            <div className="diag-metric">
-              <span className="diag-metric-label">Política KB5004442</span>
-              <span className="diag-metric-value">{result.kb5004442Level}</span>
-              <span className="diag-metric-sub">
-                DCOM Packet Integrity (Windows Update)
-              </span>
-            </div>
+            <button
+              type="button"
+              role="tab"
+              id="dcom-tab-script"
+              aria-selected={activeTab === 'script'}
+              aria-controls="dcom-tabpanel"
+              className={`tab-btn ${activeTab === 'script' ? 'tab-btn--active' : ''}`}
+              onClick={() => setActiveTab('script')}
+            >
+              <FileCode2 size={15} aria-hidden="true" />
+              <span>Script PowerShell</span>
+            </button>
           </div>
 
-          {/* TCP Checks + COM DLLs */}
-          <div className="diag-two-col">
-            <div className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">
-                  <Network size={15} aria-hidden="true" />
-                  <span>
-                    Testes de Conectividade TCP
-                    {result.targetHost ? ` (${result.targetHost})` : ''}
-                  </span>
-                </h2>
-                <span className="badge badge--neutral">
-                  {result.tcpChecks.length} portas
-                </span>
-              </div>
-              <div className="panel-body panel-body--flush">
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">Porta</th>
-                        <th scope="col">Serviço</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Latência</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.tcpChecks.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>
-                            Informe um IP/hostname alvo acima para testar porta 135 (RPC/DCOM) e portas OPC UA.
-                          </td>
-                        </tr>
-                      ) : (
-                        result.tcpChecks.map((check) => (
-                          <tr key={`${check.port}-${check.service}`}>
-                            <td className="mono">:{check.port}</td>
-                            <td>
-                              <div>{check.service}</div>
-                              {check.error && (
-                                <div className="field-hint">{check.error}</div>
-                              )}
-                            </td>
-                            <td>
-                              <span
-                                className={`badge ${
-                                  check.reachable ? 'badge--ok' : 'badge--danger'
-                                }`}
-                              >
-                                <span
-                                  className={`led ${
-                                    check.reachable ? 'led--ok' : 'led--danger'
-                                  }`}
-                                  aria-hidden="true"
-                                />
-                                <span>
-                                  {check.reachable ? 'Acessível' : 'Inacessível'}
-                                </span>
-                              </span>
-                            </td>
-                            <td className="mono">
-                              {check.latencyMs !== null ? `${check.latencyMs} ms` : '—'}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-
-            <div className="panel">
-              <div className="panel-header">
-                <h2 className="panel-title">
-                  <CheckCircle2 size={15} aria-hidden="true" />
-                  <span>DLLs Reg-Free COM (com/ vs Windows)</span>
-                </h2>
-                <span className="badge badge--neutral">
-                  {result.comDlls.length} DLLs
-                </span>
-              </div>
-              <div className="panel-body panel-body--flush">
-                <div className="table-scroll">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">DLL</th>
-                        <th scope="col">com/ Portátil</th>
-                        <th scope="col">Windows System</th>
-                        <th scope="col">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.comDlls.length === 0 ? (
-                        <tr>
-                          <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>
-                            Nenhuma DLL COM verificada nesta plataforma.
-                          </td>
-                        </tr>
-                      ) : (
-                        result.comDlls.map((dll) => {
-                          const ok = dll.inPortableCom || dll.inSystem;
-                          return (
-                            <tr key={dll.name}>
-                              <td className="mono">{dll.name}</td>
-                              <td>
-                                <span
-                                  className={`badge ${
-                                    dll.inPortableCom ? 'badge--ok' : 'badge--neutral'
-                                  }`}
-                                >
-                                  {dll.inPortableCom ? 'Presente' : 'Ausente'}
-                                </span>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge ${
-                                    dll.inSystem ? 'badge--ok' : 'badge--neutral'
-                                  }`}
-                                >
-                                  {dll.inSystem ? 'Registrada' : 'Ausente'}
-                                </span>
-                              </td>
-                              <td>
-                                <span
-                                  className={`badge ${
-                                    ok ? 'badge--ok' : 'badge--warn'
-                                  }`}
-                                >
-                                  {dll.status}
-                                </span>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-
-                {(result.workerExecutablePath || result.portableComDirectory) && (
-                  <div className="kv-list" style={{ borderTop: '1px solid var(--border-subtle)' }}>
-                    {result.workerExecutablePath && (
-                      <div className="kv-row">
-                        <span className="kv-key">Worker Classic</span>
-                        <span className="kv-val mono">{result.workerExecutablePath}</span>
-                      </div>
-                    )}
-                    {result.portableComDirectory && (
-                      <div className="kv-row">
-                        <span className="kv-key">Diretório com/</span>
-                        <span className="kv-val mono">{result.portableComDirectory}</span>
-                      </div>
-                    )}
+          <div
+            id="dcom-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`dcom-tab-${activeTab}`}
+            className={activeTab === 'script' ? 'panel-body panel-body--flush' : 'panel-body'}
+          >
+            {activeTab === 'summary' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div className="diag-summary-strip" aria-label="Resumo do diagnóstico DCOM">
+                  <div className="diag-metric">
+                    <span className="diag-metric-label">Plataforma &amp; DCOM</span>
+                    <span className="diag-metric-value">{result.os}</span>
+                    <span className="diag-metric-sub">
+                      {result.dcomSupported ? 'DCOM nativo habilitado' : 'Fora do Windows'}
+                    </span>
                   </div>
-                )}
-              </div>
-            </div>
-          </div>
 
-          {/* Step-by-step Guided Checklist */}
-          <div className="panel">
-            <div className="panel-header">
-              <h2 className="panel-title">
-                <ClipboardCheck size={15} aria-hidden="true" />
-                <span>Checklist Guiado DCOM (Cliente &amp; Servidor Remoto)</span>
-              </h2>
-              <span className="badge badge--neutral">
-                {result.checklist.length} passos
-              </span>
-            </div>
-            <div className="panel-body">
-              {result.checklist.length === 0 ? (
+                  <div className="diag-metric">
+                    <span className="diag-metric-label">Reg-Free COM</span>
+                    <span className="diag-metric-value">{result.regFreeComStatus}</span>
+                  </div>
+
+                  <div className="diag-metric">
+                    <span className="diag-metric-label">Serviço OPCEnum</span>
+                    <span className="diag-metric-value">{result.opcEnumServiceStatus}</span>
+                  </div>
+
+                  <div className="diag-metric">
+                    <span className="diag-metric-label">Política KB5004442</span>
+                    <span className="diag-metric-value">{result.kb5004442Level}</span>
+                  </div>
+                </div>
+
+                <div className="diag-two-col">
+                  <div className="panel">
+                    <div className="panel-header">
+                      <h2 className="panel-title">
+                        <Network size={15} aria-hidden="true" />
+                        <span>
+                          Conectividade TCP
+                          {result.targetHost ? ` (${result.targetHost})` : ''}
+                        </span>
+                      </h2>
+                      <span className="badge badge--neutral">
+                        {result.tcpChecks.length} portas
+                      </span>
+                    </div>
+                    <div className="panel-body panel-body--flush">
+                      <div className="table-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th scope="col">Porta</th>
+                              <th scope="col">Serviço</th>
+                              <th scope="col">Status</th>
+                              <th scope="col">Latência</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {result.tcpChecks.length === 0 ? (
+                              <tr>
+                                <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                                  Informe um IP/hostname acima para testar porta 135 e OPC UA.
+                                </td>
+                              </tr>
+                            ) : (
+                              result.tcpChecks.map((check) => (
+                                <tr key={`${check.port}-${check.service}`}>
+                                  <td className="mono">:{check.port}</td>
+                                  <td>
+                                    <div>{check.service}</div>
+                                    {check.error && (
+                                      <div className="field-hint">{check.error}</div>
+                                    )}
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`badge ${
+                                        check.reachable ? 'badge--ok' : 'badge--danger'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`led ${
+                                          check.reachable ? 'led--ok' : 'led--danger'
+                                        }`}
+                                        aria-hidden="true"
+                                      />
+                                      <span>
+                                        {check.reachable ? 'Acessível' : 'Inacessível'}
+                                      </span>
+                                    </span>
+                                  </td>
+                                  <td className="mono">
+                                    {check.latencyMs !== null ? `${check.latencyMs} ms` : '—'}
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="panel">
+                    <div className="panel-header">
+                      <h2 className="panel-title">
+                        <CheckCircle2 size={15} aria-hidden="true" />
+                        <span>DLLs Reg-Free COM</span>
+                      </h2>
+                      <span className="badge badge--neutral">
+                        {result.comDlls.length} DLLs
+                      </span>
+                    </div>
+                    <div className="panel-body panel-body--flush">
+                      <div className="table-scroll">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th scope="col">DLL</th>
+                              <th scope="col">com/</th>
+                              <th scope="col">System</th>
+                              <th scope="col">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {result.comDlls.length === 0 ? (
+                              <tr>
+                                <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-tertiary)' }}>
+                                  Nenhuma DLL COM verificada nesta plataforma.
+                                </td>
+                              </tr>
+                            ) : (
+                              result.comDlls.map((dll) => {
+                                const ok = dll.inPortableCom || dll.inSystem;
+                                return (
+                                  <tr key={dll.name}>
+                                    <td className="mono">{dll.name}</td>
+                                    <td>
+                                      <span
+                                        className={`badge ${
+                                          dll.inPortableCom ? 'badge--ok' : 'badge--neutral'
+                                        }`}
+                                      >
+                                        {dll.inPortableCom ? 'Presente' : 'Ausente'}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={`badge ${
+                                          dll.inSystem ? 'badge--ok' : 'badge--neutral'
+                                        }`}
+                                      >
+                                        {dll.inSystem ? 'Registrada' : 'Ausente'}
+                                      </span>
+                                    </td>
+                                    <td>
+                                      <span
+                                        className={`badge ${
+                                          ok ? 'badge--ok' : 'badge--warn'
+                                        }`}
+                                      >
+                                        {dll.status}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'checklist' && (
+              result.checklist.length === 0 ? (
                 <div className="empty-state">
                   <p className="empty-state-desc">
                     Nenhum item de checklist retornado para este ambiente.
@@ -462,50 +461,50 @@ export function DcomAssistantView() {
                     </article>
                   ))}
                 </div>
-              )}
-            </div>
-          </div>
+              )
+            )}
 
-          {/* Generated PowerShell Script */}
-          <div className="panel">
-            <div className="panel-header" style={{ flexWrap: 'wrap' }}>
-              <h2 className="panel-title">
-                <FileCode2 size={15} aria-hidden="true" />
-                <span>Script PowerShell Sugerido (Firewall &amp; DCOM)</span>
-              </h2>
-              <div className="toolbar-inline">
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  disabled={!result.generatedFirewallScript}
-                  onClick={() => void handleCopyScript()}
-                >
-                  {copiedScript ? (
-                    <Check size={13} aria-hidden="true" />
-                  ) : (
-                    <Copy size={13} aria-hidden="true" />
-                  )}
-                  <span>{copiedScript ? 'Script copiado' : 'Copiar script'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  disabled={!result.generatedFirewallScript}
-                  onClick={handleDownloadScript}
-                >
-                  <Download size={13} aria-hidden="true" />
-                  <span>Baixar .ps1</span>
-                </button>
+            {activeTab === 'script' && (
+              <div>
+                <div className="panel-header" style={{ background: 'transparent' }}>
+                  <span className="field-hint">
+                    Script auditável de firewall e DCOM para execução manual
+                  </span>
+                  <div className="toolbar-inline">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      disabled={!result.generatedFirewallScript}
+                      onClick={() => void handleCopyScript()}
+                    >
+                      {copiedScript ? (
+                        <Check size={13} aria-hidden="true" />
+                      ) : (
+                        <Copy size={13} aria-hidden="true" />
+                      )}
+                      <span>{copiedScript ? 'Script copiado' : 'Copiar script'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      disabled={!result.generatedFirewallScript}
+                      onClick={handleDownloadScript}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>Baixar .ps1</span>
+                    </button>
+                  </div>
+                </div>
+                <pre className="script-viewer" data-testid="dcom-firewall-script">
+                  <code>
+                    {result.generatedFirewallScript ||
+                      '# Nenhum script PowerShell gerado para esta plataforma.'}
+                  </code>
+                </pre>
               </div>
-            </div>
-            <pre className="script-viewer" data-testid="dcom-firewall-script">
-              <code>
-                {result.generatedFirewallScript ||
-                  '# Nenhum script PowerShell gerado para esta plataforma.'}
-              </code>
-            </pre>
+            )}
           </div>
-        </>
+        </div>
       )}
     </section>
   );

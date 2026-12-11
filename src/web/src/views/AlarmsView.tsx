@@ -4,11 +4,14 @@ import {
   AlertTriangle,
   BellOff,
   BellRing,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   Loader2,
   RefreshCw,
   Search,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { HubApiError } from '../api/hubClient';
 import type {
@@ -70,6 +73,7 @@ export function AlarmsView({
   );
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const [showFilters, setShowFilters] = useState(false);
   const [areasInput, setAreasInput] = useState('');
   const [subMinSeverity, setSubMinSeverity] = useState('1');
   const [maxBufferSize, setMaxBufferSize] = useState('1000');
@@ -92,8 +96,7 @@ export function AlarmsView({
     effectiveSessionId && subscribedSessionIds[effectiveSessionId],
   );
 
-  const handleSubscribeSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const executeSubscribe = async () => {
     if (!effectiveSessionId) return;
     setBusyAction('sub');
     setErrorMsg(null);
@@ -120,6 +123,11 @@ export function AlarmsView({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const handleSubscribeSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await executeSubscribe();
   };
 
   const handleUnsubscribe = async () => {
@@ -187,14 +195,15 @@ export function AlarmsView({
   return (
     <section aria-labelledby="alarms-heading">
       <div className="view-header">
-        <div>
+        <div className="view-title-row">
           <h1 id="alarms-heading" className="view-title">
             Alarmes &amp; Eventos (OPC A&amp;E)
           </h1>
-          <p className="view-subtitle">
-            Stream ao vivo via SignalR e buffer histórico de condições, alarmes e
-            eventos recebidos de servidores OPC A&amp;E.
-          </p>
+          {aeSupported && aeSessions.length > 0 && (
+            <span className={`badge ${isSubscribed ? 'badge--ok' : 'badge--neutral'}`}>
+              {isSubscribed ? 'Assinado' : 'Parado'}
+            </span>
+          )}
         </div>
 
         <div className="view-actions">
@@ -207,9 +216,7 @@ export function AlarmsView({
             aria-label="Alternar fuso horário dos alarmes"
           >
             <Clock size={14} aria-hidden="true" />
-            <span className="mono">
-              Timestamp: {timestampMode === 'utc' ? 'UTC' : 'Local'}
-            </span>
+            <span className="mono">{timestampMode === 'utc' ? 'UTC' : 'Local'}</span>
           </button>
 
           <button
@@ -251,24 +258,16 @@ export function AlarmsView({
           noValidate
           aria-label="Controle de assinatura OPC A&E"
         >
-          <div className="panel-header">
-            <h2 className="panel-title">
-              <BellRing size={15} aria-hidden="true" />
-              <span>Assinatura de Sessão OPC A&amp;E</span>
-            </h2>
-            <span className={`badge ${isSubscribed ? 'badge--ok' : 'badge--neutral'}`}>
-              {isSubscribed ? 'Assinatura ativa' : 'Não assinada'}
-            </span>
-          </div>
           <div className="panel-body">
-            <div className="form-grid">
-              <div className="field col-4">
-                <label htmlFor="ae-session-select" className="field-label">
+            <div className="toolbar-inline" style={{ justifyContent: 'space-between' }}>
+              <div className="toolbar-inline" style={{ flex: 1 }}>
+                <label htmlFor="ae-session-select" className="sr-only">
                   Sessão OPC A&amp;E
                 </label>
                 <select
                   id="ae-session-select"
                   className="input"
+                  style={{ minHeight: 34, width: 'auto', minWidth: 220, fontSize: 13 }}
                   value={effectiveSessionId}
                   onChange={(e) => setSelectedSessionId(e.target.value)}
                   disabled={busyAction !== null}
@@ -279,26 +278,110 @@ export function AlarmsView({
                     </option>
                   ))}
                 </select>
+
+                {isSubscribed ? (
+                  <button
+                    type="button"
+                    className="btn btn--danger-ghost btn--sm"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleUnsubscribe()}
+                  >
+                    {busyAction === 'unsub' ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <BellOff size={14} aria-hidden="true" />
+                    )}
+                    <span>Parar</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className="btn btn--primary btn--sm"
+                    disabled={busyAction !== null}
+                  >
+                    {busyAction === 'sub' ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <BellRing size={14} aria-hidden="true" />
+                    )}
+                    <span>Assinar alarmes</span>
+                  </button>
+                )}
+
+                <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flex: 1, maxWidth: 280 }}>
+                  <Search
+                    size={13}
+                    style={{ position: 'absolute', left: 10, color: 'var(--text-muted)' }}
+                    aria-hidden="true"
+                  />
+                  <label htmlFor="ae-search-input" className="sr-only">
+                    Buscar alarmes por origem, área ou mensagem
+                  </label>
+                  <input
+                    id="ae-search-input"
+                    type="text"
+                    className="input"
+                    style={{ minHeight: 34, paddingLeft: 30, fontSize: 12 }}
+                    placeholder="Buscar origem, área ou mensagem…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <label htmlFor="ae-filter-severity" className="field-hint">
+                    Sev. ≥
+                  </label>
+                  <select
+                    id="ae-filter-severity"
+                    className="input"
+                    style={{ minHeight: 34, width: 118, fontSize: 12, padding: '4px 8px' }}
+                    value={filterMinSeverity}
+                    onChange={(e) => setFilterMinSeverity(e.target.value)}
+                  >
+                    <option value="0">Todas (0+)</option>
+                    <option value="250">250+</option>
+                    <option value="400">400+ Alerta</option>
+                    <option value="700">700+ Crítico</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="field col-4">
-                <label htmlFor="ae-areas-input" className="field-label">
-                  Áreas (opcional, separadas por vírgula)
-                </label>
-                <input
-                  id="ae-areas-input"
-                  type="text"
-                  className="input input--mono"
-                  placeholder="Ex.: Linha01, Caldeira"
-                  value={areasInput}
-                  onChange={(e) => setAreasInput(e.target.value)}
-                  disabled={busyAction !== null}
-                />
-              </div>
+              <button
+                type="button"
+                className={`btn btn--sm ${showFilters ? 'btn--accent-ghost' : ''}`}
+                aria-expanded={showFilters}
+                aria-controls="ae-extra-filters"
+                onClick={() => setShowFilters((prev) => !prev)}
+              >
+                <SlidersHorizontal size={13} aria-hidden="true" />
+                <span>Filtros</span>
+                {showFilters ? (
+                  <ChevronUp size={13} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={13} aria-hidden="true" />
+                )}
+              </button>
+            </div>
 
-              <div className="field col-4">
-                <div className="form-grid" style={{ gap: 8 }}>
+            {showFilters && (
+              <div id="ae-extra-filters" className="advanced-drawer">
+                <div className="form-grid">
                   <div className="field col-6">
+                    <label htmlFor="ae-areas-input" className="field-label">
+                      Áreas (separadas por vírgula)
+                    </label>
+                    <input
+                      id="ae-areas-input"
+                      type="text"
+                      className="input input--mono"
+                      placeholder="Ex.: Linha01, Caldeira"
+                      value={areasInput}
+                      onChange={(e) => setAreasInput(e.target.value)}
+                      disabled={busyAction !== null}
+                    />
+                  </div>
+                  <div className="field col-3">
                     <label htmlFor="ae-sub-severity" className="field-label">
                       Sev. mín. (1–1000)
                     </label>
@@ -313,7 +396,7 @@ export function AlarmsView({
                       disabled={busyAction !== null}
                     />
                   </div>
-                  <div className="field col-6">
+                  <div className="field col-3">
                     <label htmlFor="ae-max-buffer" className="field-label">
                       Buffer máx.
                     </label>
@@ -329,108 +412,47 @@ export function AlarmsView({
                     />
                   </div>
                 </div>
-              </div>
 
-              <div className="col-12" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  disabled={busyAction !== null}
-                  onClick={() => void handleReload()}
-                >
-                  {busyAction === 'reload' ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw size={14} aria-hidden="true" />
-                  )}
-                  <span>Recarregar histórico</span>
-                </button>
-
-                {isSubscribed && (
+                <div className="toolbar-inline" style={{ justifyContent: 'flex-end' }}>
                   <button
                     type="button"
-                    className="btn btn--danger-ghost btn--sm"
+                    className="btn btn--sm"
                     disabled={busyAction !== null}
-                    onClick={() => void handleUnsubscribe()}
+                    onClick={() => void handleReload()}
                   >
-                    {busyAction === 'unsub' ? (
+                    {busyAction === 'reload' ? (
                       <Loader2 size={14} className="spin" aria-hidden="true" />
                     ) : (
-                      <BellOff size={14} aria-hidden="true" />
+                      <RefreshCw size={14} aria-hidden="true" />
                     )}
-                    <span>Cancelar assinatura</span>
+                    <span>Recarregar histórico</span>
                   </button>
-                )}
-
-                <button
-                  type="submit"
-                  className="btn btn--primary btn--sm"
-                  disabled={busyAction !== null}
-                >
-                  {busyAction === 'sub' ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <BellRing size={14} aria-hidden="true" />
+                  {isSubscribed && (
+                    <button
+                      type="submit"
+                      className="btn btn--primary btn--sm"
+                      disabled={busyAction !== null}
+                    >
+                      <span>Atualizar assinatura</span>
+                    </button>
                   )}
-                  <span>{isSubscribed ? 'Atualizar assinatura' : 'Assinar alarmes'}</span>
-                </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </form>
       )}
 
       <div className="panel">
-        <div className="panel-header" style={{ flexWrap: 'wrap' }}>
+        <div className="panel-header">
           <h2 className="panel-title">
             <BellRing size={15} aria-hidden="true" />
-            <span>Feed de Alarmes &amp; Eventos</span>
+            <span>Feed de Alarmes</span>
           </h2>
-
-          <div className="toolbar-inline">
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <label htmlFor="ae-filter-severity" className="field-hint">
-                Sev. ≥
-              </label>
-              <select
-                id="ae-filter-severity"
-                className="input"
-                style={{ minHeight: 32, width: 120, fontSize: 12, padding: '4px 8px' }}
-                value={filterMinSeverity}
-                onChange={(e) => setFilterMinSeverity(e.target.value)}
-              >
-                <option value="0">Todas (0+)</option>
-                <option value="250">250+</option>
-                <option value="400">400+ Alerta</option>
-                <option value="700">700+ Crítico</option>
-              </select>
-            </div>
-
-            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-              <Search
-                size={13}
-                style={{ position: 'absolute', left: 10, color: 'var(--text-muted)' }}
-                aria-hidden="true"
-              />
-              <label htmlFor="ae-search-input" className="sr-only">
-                Buscar alarmes por origem, área ou mensagem
-              </label>
-              <input
-                id="ae-search-input"
-                type="text"
-                className="input"
-                style={{ minHeight: 32, paddingLeft: 30, fontSize: 12, width: 220 }}
-                placeholder="Buscar origem, área ou mensagem…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-
-            <span className="badge badge--neutral">
-              {filteredAlarms.length}{' '}
-              {filteredAlarms.length === 1 ? 'evento' : 'eventos'}
-            </span>
-          </div>
+          <span className="badge badge--neutral">
+            {filteredAlarms.length}{' '}
+            {filteredAlarms.length === 1 ? 'evento' : 'eventos'}
+          </span>
         </div>
 
         <div className="panel-body panel-body--flush">
@@ -466,9 +488,9 @@ export function AlarmsView({
                         <p className="empty-state-desc">
                           {aeSupported
                             ? aeSessions.length === 0
-                              ? 'Conecte-se a um servidor OPC A&E no Scanner de IP para assinar o stream de alarmes e eventos.'
-                              : 'Clique em "Assinar alarmes" acima ou ajuste os filtros para visualizar condições e eventos recebidos.'
-                            : 'Execute o pacote portátil em Windows (win-x64 ou win-x86) para monitorar alarmes e eventos OPC A&E via COM/DCOM.'}
+                              ? 'Conecte-se a um servidor OPC A&E no Scanner de IP.'
+                              : 'Clique em "Assinar alarmes" acima para iniciar o stream.'
+                            : 'Disponível apenas em Windows (COM/DCOM).'}
                         </p>
                       </div>
                     </td>

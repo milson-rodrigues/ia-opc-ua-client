@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/publish.sh <rid> [--configuration Release|Debug] [--skip-web-build]
+Usage: ./scripts/publish.sh <rid> [--configuration Release|Debug] [--skip-web-build] [--output-dir <path>]
 
 Supported RIDs:
   win-x64 | win-x86 | linux-x64 | linux-arm64 | osx-arm64 | osx-x64
@@ -29,6 +29,7 @@ esac
 
 CONFIGURATION="Release"
 SKIP_WEB_BUILD="false"
+OUTPUT_DIR_ARG=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -54,6 +55,15 @@ while [[ $# -gt 0 ]]; do
       SKIP_WEB_BUILD="true"
       shift
       ;;
+    --output-dir|-o)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: Option '$1' requires a directory path." >&2
+        usage
+        exit 1
+      fi
+      OUTPUT_DIR_ARG="$2"
+      shift 2
+      ;;
     --help|-h)
       usage
       exit 0
@@ -73,7 +83,33 @@ HUB_PROJECT="$REPO_ROOT/src/hub/IaOpcClient.Hub/IaOpcClient.Hub.csproj"
 HUB_WWWROOT="$REPO_ROOT/src/hub/IaOpcClient.Hub/wwwroot"
 WORKER_PROJECT="$REPO_ROOT/src/worker-classic/IaOpcClient.WorkerClassic/IaOpcClient.WorkerClassic.csproj"
 ICON_PATH="$REPO_ROOT/assets/opcua.ico"
-OUTPUT_DIR="$REPO_ROOT/publish/$RID"
+if [[ -n "$OUTPUT_DIR_ARG" ]]; then
+  if [[ "$OUTPUT_DIR_ARG" = /* ]]; then
+    OUTPUT_DIR="$OUTPUT_DIR_ARG"
+  else
+    OUTPUT_DIR="$REPO_ROOT/$OUTPUT_DIR_ARG"
+  fi
+else
+  OUTPUT_DIR="$REPO_ROOT/publish/$RID"
+fi
+
+cleanup_residual_files() {
+  local target_dir="$1"
+  if [[ ! -d "$target_dir" ]]; then
+    return
+  fi
+
+  rm -f "$target_dir/web.config" \
+        "$target_dir/createdump" \
+        "$target_dir/createdump.exe" \
+        "$target_dir"/*.pdb \
+        "$target_dir"/*.deps.json \
+        "$target_dir"/*.staticwebassets.endpoints.json
+
+  if [[ "$CONFIGURATION" == "Release" ]]; then
+    rm -f "$target_dir/appsettings.Development.json"
+  fi
+}
 
 echo "==> Publishing IA OPC Client ($RID, $CONFIGURATION)"
 
@@ -108,12 +144,20 @@ fi
 rm -rf "$OUTPUT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
-echo "==> Publishing IaOpcClient Hub (self-contained, $RID)"
+echo "==> Publishing IaOpcClient Hub (self-contained single-file, $RID)"
 dotnet publish "$HUB_PROJECT" \
   -c "$CONFIGURATION" \
   -r "$RID" \
   --self-contained true \
+  -p:PublishSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:EnableCompressionInSingleFile=true \
+  -p:DebugType=none \
+  -p:DebugSymbols=false \
+  -p:IncludeAllContentForSelfExtract=false \
   -o "$OUTPUT_DIR"
+
+cleanup_residual_files "$OUTPUT_DIR"
 
 if [[ -f "$ICON_PATH" ]]; then
   cp "$ICON_PATH" "$OUTPUT_DIR/opcua.ico"
@@ -122,16 +166,25 @@ fi
 if [[ "$RID" == win-* ]]; then
   WORKERS_OUT="$OUTPUT_DIR/workers"
   mkdir -p "$WORKERS_OUT"
-  echo "==> Publishing OpcClassicWorker (self-contained, $RID)"
+  echo "==> Publishing OpcClassicWorker (self-contained single-file, $RID)"
   dotnet publish "$WORKER_PROJECT" \
     -c "$CONFIGURATION" \
     -r "$RID" \
     --self-contained true \
+    -p:PublishSingleFile=true \
+    -p:IncludeNativeLibrariesForSelfExtract=true \
+    -p:EnableCompressionInSingleFile=true \
+    -p:DebugType=none \
+    -p:DebugSymbols=false \
+    -p:IncludeAllContentForSelfExtract=false \
     -o "$WORKERS_OUT"
+
+  cleanup_residual_files "$WORKERS_OUT"
 
   if [[ -f "$WORKERS_OUT/com/opc-regfree.manifest" ]]; then
     mkdir -p "$OUTPUT_DIR/com"
-    cp "$WORKERS_OUT/com/opc-regfree.manifest" "$OUTPUT_DIR/com/opc-regfree.manifest"
+    mv -f "$WORKERS_OUT/com/opc-regfree.manifest" "$OUTPUT_DIR/com/opc-regfree.manifest"
+    rmdir "$WORKERS_OUT/com" 2>/dev/null || true
   fi
 fi
 

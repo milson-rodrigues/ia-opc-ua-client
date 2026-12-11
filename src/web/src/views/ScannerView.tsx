@@ -7,12 +7,12 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  Lock,
   Plug,
   Plus,
   Radar,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { HubApiError, runIpScan } from '../api/hubClient';
 import type {
@@ -26,10 +26,10 @@ import type {
 import {
   DEFAULT_OPC_UA_PORTS,
   formatLocalTimestamp,
-  isLikelyHostOrIp,
   parsePortList,
 } from '../utils/formatters';
 import { formatSecurityMode, PROTOCOL_META } from '../utils/protocolMeta';
+import { mergeUaPorts, parseScanTarget } from '../utils/scanTarget';
 
 interface ScannerViewProps {
   systemInfo: SystemInfo;
@@ -37,6 +37,7 @@ interface ScannerViewProps {
     server: DiscoveredServer | null,
     credentials: ConnectionCredentials | null,
   ) => void;
+  onScanCompleted?: (protocols: ProtocolKey[]) => void;
 }
 
 type ProtocolFilter = 'all' | ProtocolKey;
@@ -56,6 +57,7 @@ function isAccessDeniedDiagnostic(result: ProtocolScanResult): boolean {
 export function ScannerView({
   systemInfo,
   onRequestConnect,
+  onScanCompleted,
 }: ScannerViewProps) {
   const [targetHost, setTargetHost] = useState('');
   const [selectedProtocols, setSelectedProtocols] = useState<
@@ -67,8 +69,8 @@ export function ScannerView({
   });
   const [uaPortsInput, setUaPortsInput] = useState(DEFAULT_OPC_UA_PORTS);
 
-  // Optional transient credentials (in-memory only, never logged or persisted)
-  const [showCredentials, setShowCredentials] = useState(false);
+  // Collapsible advanced options (Ports & transient in-memory credentials) — closed by default
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [username, setUsername] = useState('');
   const [domain, setDomain] = useState('');
   const [password, setPassword] = useState('');
@@ -96,7 +98,43 @@ export function ScannerView({
     systemInfo.protocols.opcAe.supported,
   ]);
 
+  const parsedTarget = useMemo(() => parseScanTarget(targetHost), [targetHost]);
   const parsedPorts = useMemo(() => parsePortList(uaPortsInput), [uaPortsInput]);
+
+  const effectiveUaPorts = useMemo(
+    () =>
+      mergeUaPorts(
+        parsedTarget.valid ? parsedTarget.port : null,
+        parsedPorts.ports,
+      ),
+    [parsedTarget, parsedPorts.ports],
+  );
+
+  const liveUnsupportedSchemeError =
+    targetHost.trim().length > 0 &&
+    !parsedTarget.valid &&
+    parsedTarget.isUnsupportedScheme
+      ? parsedTarget.error
+      : null;
+
+  const displayedHostError = hostError ?? liveUnsupportedSchemeError;
+
+  const targetDetectionHint = useMemo(() => {
+    if (!parsedTarget.valid) return null;
+    if (parsedTarget.port !== null && parsedTarget.path) {
+      return `Detectado host ${parsedTarget.host} · porta OPC UA ${parsedTarget.port} incluída no scan · path ${parsedTarget.path}`;
+    }
+    if (parsedTarget.port !== null) {
+      return `Detectado host ${parsedTarget.host} · porta OPC UA ${parsedTarget.port} incluída no scan`;
+    }
+    if (parsedTarget.hasOpcTcpScheme && parsedTarget.path) {
+      return `Detectado host ${parsedTarget.host} · path ${parsedTarget.path} incluído no scan`;
+    }
+    if (parsedTarget.hasOpcTcpScheme) {
+      return `Detectado host ${parsedTarget.host} via opc.tcp://`;
+    }
+    return null;
+  }, [parsedTarget]);
 
   const currentCredentials = useMemo<ConnectionCredentials | null>(() => {
     const trimmedUser = username.trim();
@@ -121,10 +159,10 @@ export function ScannerView({
     event.preventDefault();
 
     let hasError = false;
-    const trimmedTarget = targetHost.trim();
-    if (!isLikelyHostOrIp(trimmedTarget)) {
+    if (!parsedTarget.valid) {
       setHostError(
-        'Informe um endereço IP ou hostname válido (ex.: 192.168.10.25 ou plc-linha01.local).',
+        parsedTarget.error ??
+          'Informe um endereço IP ou hostname válido (ex.: 192.168.10.25, host:48450 ou opc.tcp://plc-host-01:48450).',
       );
       hasError = true;
     } else {
@@ -147,9 +185,11 @@ export function ScannerView({
         setPortsError(
           `Portas inválidas: ${parsedPorts.invalidTokens.join(', ')}. Use inteiros entre 1 e 65535.`,
         );
+        setShowAdvanced(true);
         hasError = true;
-      } else if (parsedPorts.ports.length === 0) {
+      } else if (effectiveUaPorts.length === 0) {
         setPortsError('Informe ao menos uma porta TCP para descoberta OPC UA.');
+        setShowAdvanced(true);
         hasError = true;
       } else {
         setPortsError(null);
@@ -168,19 +208,21 @@ export function ScannerView({
 
     try {
       const response = await runIpScan({
-        host: trimmedTarget,
+        host: parsedTarget.requestHost,
         protocols: activeProtocols,
-        uaPorts: selectedProtocols.opcUa ? parsedPorts.ports : [],
+        uaPorts: selectedProtocols.opcUa ? effectiveUaPorts : [],
         timeoutMs: 5000,
         credentials: currentCredentials ?? undefined,
       });
       setScanResult(response);
+      onScanCompleted?.(activeProtocols);
     } catch (error) {
       if (error instanceof HubApiError) {
         setScanError(error.detail ?? error.message);
       } else {
         setScanError('Falha inesperada ao executar descoberta no Hub local.');
       }
+      onScanCompleted?.(activeProtocols);
     } finally {
       setScanning(false);
     }
@@ -220,26 +262,10 @@ export function ScannerView({
     return servers.filter((srv) => srv.protocol === protocolFilter);
   }, [servers, protocolFilter]);
 
-  const protocolCards: {
-    key: ProtocolKey;
-    label: string;
-    transport: string;
-  }[] = [
-    {
-      key: 'opcUa',
-      label: 'OPC UA',
-      transport: PROTOCOL_META.opcUa.shortLegend,
-    },
-    {
-      key: 'opcDa',
-      label: 'OPC DA',
-      transport: PROTOCOL_META.opcDa.shortLegend,
-    },
-    {
-      key: 'opcAe',
-      label: 'OPC A&E',
-      transport: PROTOCOL_META.opcAe.shortLegend,
-    },
+  const protocolItems: { key: ProtocolKey; label: string }[] = [
+    { key: 'opcUa', label: 'OPC UA' },
+    { key: 'opcDa', label: 'OPC DA' },
+    { key: 'opcAe', label: 'OPC A&E' },
   ];
 
   const getStatusBadgeClass = (status: ProtocolScanResult['status']) => {
@@ -272,22 +298,25 @@ export function ScannerView({
   return (
     <section aria-labelledby="scanner-heading">
       <div className="view-header">
-        <div>
-          <h1 id="scanner-heading" className="view-title">
-            Scanner Unificado por IP
-          </h1>
-          <p className="view-subtitle">
-            Descubra servidores OPC UA, OPC DA e OPC A&amp;E em um host ou IP alvo
-            a partir de uma única consulta consolidada e conecte-se diretamente.
-          </p>
-        </div>
+        <h1 id="scanner-heading" className="view-title">
+          Scanner de IP
+        </h1>
         <div className="view-actions">
           <button
             type="button"
-            className="btn"
+            className="btn btn--sm"
+            onClick={handleReset}
+            disabled={scanning}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>Limpar</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn--sm"
             onClick={() => onRequestConnect(null, currentCredentials)}
           >
-            <Plus size={15} aria-hidden="true" />
+            <Plus size={14} aria-hidden="true" />
             <span>Conexão manual</span>
           </button>
         </div>
@@ -299,28 +328,11 @@ export function ScannerView({
         noValidate
         aria-label="Configuração do Scanner de IP"
       >
-        <div className="panel-header">
-          <h2 className="panel-title">
-            <Radar size={15} aria-hidden="true" />
-            <span>Parâmetros de Descoberta</span>
-          </h2>
-          <button
-            type="button"
-            className="btn btn--sm"
-            onClick={handleReset}
-            disabled={scanning}
-          >
-            <RotateCcw size={13} aria-hidden="true" />
-            <span>Limpar</span>
-          </button>
-        </div>
-
         <div className="panel-body">
-          <div className="form-grid">
-            <div className="field col-6">
-              <label htmlFor="scan-target-host" className="field-label">
-                <span>IP ou Hostname alvo</span>
-                <span className="field-hint">IPv4, IPv6 ou FQDN</span>
+          <div className="scanner-top-row">
+            <div className="scanner-input-wrap">
+              <label htmlFor="scan-target-host" className="sr-only">
+                IP ou Hostname alvo
               </label>
               <input
                 id="scan-target-host"
@@ -328,255 +340,245 @@ export function ScannerView({
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                className={`input input--mono ${hostError ? 'input--error' : ''}`}
-                placeholder="Ex.: 192.168.10.50 ou scada-srv01.planta.local"
+                className={`input input--mono ${displayedHostError ? 'input--error' : ''}`}
+                placeholder="IP, Host, host:porta ou opc.tcp://plc-host-01:48450"
                 value={targetHost}
                 onChange={(event) => {
                   setTargetHost(event.target.value);
                   if (hostError) setHostError(null);
                 }}
                 disabled={scanning}
-                aria-invalid={Boolean(hostError)}
-                aria-describedby={hostError ? 'scan-target-error' : undefined}
+                aria-invalid={Boolean(displayedHostError)}
+                aria-describedby={
+                  displayedHostError
+                    ? 'scan-target-error'
+                    : targetDetectionHint
+                      ? 'scan-target-detected'
+                      : undefined
+                }
               />
-              {hostError && (
+              {targetDetectionHint && !displayedHostError && (
+                <div
+                  id="scan-target-detected"
+                  className="field-detected-hint mono"
+                  role="status"
+                >
+                  {targetDetectionHint}
+                </div>
+              )}
+              {displayedHostError && (
                 <div id="scan-target-error" className="field-error" role="alert">
                   <AlertCircle size={14} aria-hidden="true" />
-                  <span>{hostError}</span>
+                  <span>{displayedHostError}</span>
                 </div>
               )}
             </div>
 
-            <div className="field col-6">
-              <div className="field-label">
-                <label htmlFor="scan-ua-ports">Portas OPC UA</label>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
-                  onClick={() => {
-                    setUaPortsInput(DEFAULT_OPC_UA_PORTS);
-                    setPortsError(null);
-                  }}
-                  disabled={scanning}
-                >
-                  Restaurar padrão
-                </button>
-              </div>
-              <input
-                id="scan-ua-ports"
-                name="uaPorts"
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                className={`input input--mono ${portsError ? 'input--error' : ''}`}
-                value={uaPortsInput}
-                onChange={(event) => {
-                  setUaPortsInput(event.target.value);
-                  if (portsError) setPortsError(null);
-                }}
-                disabled={!selectedProtocols.opcUa || scanning}
-                aria-invalid={Boolean(portsError)}
-                aria-describedby={portsError ? 'scan-ports-error' : 'scan-ports-hint'}
-              />
-              <div id="scan-ports-hint" className="port-chip-list" aria-label="Portas configuradas">
-                {parsedPorts.ports.map((port) => (
-                  <span key={port} className="port-chip">
-                    :{port}
-                  </span>
-                ))}
-              </div>
-              {portsError && (
-                <div id="scan-ports-error" className="field-error" role="alert">
-                  <AlertCircle size={14} aria-hidden="true" />
-                  <span>{portsError}</span>
-                </div>
+            <button
+              type="submit"
+              className="btn btn--primary"
+              style={{ minHeight: 40 }}
+              disabled={scanning}
+            >
+              {scanning ? (
+                <Loader2 size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <Radar size={15} aria-hidden="true" />
               )}
-            </div>
-
-            <div className="field col-12">
-              <span className="field-label">Protocolos a consultar</span>
-              <div className="protocol-toggle-grid" role="group" aria-label="Seleção de protocolos">
-                {protocolCards.map(({ key, label, transport }) => {
-                  const support = systemInfo.protocols[key];
-                  const isDisabled = !support.supported || scanning;
-                  const isChecked = selectedProtocols[key] && support.supported;
-                  const reasonId = `scanner-proto-reason-${key}`;
-
-                  return (
-                    <label
-                      key={key}
-                      htmlFor={`scanner-proto-${key}`}
-                      className={`protocol-check-card ${
-                        !support.supported
-                          ? 'protocol-check-card--disabled'
-                          : isChecked
-                            ? 'protocol-check-card--selected'
-                            : ''
-                      }`}
-                      title={
-                        !support.supported
-                          ? support.reason ?? `${label} indisponível neste sistema operacional.`
-                          : transport
-                      }
-                    >
-                      <input
-                        id={`scanner-proto-${key}`}
-                        type="checkbox"
-                        checked={isChecked}
-                        disabled={isDisabled}
-                        onChange={() => toggleProtocol(key)}
-                        aria-describedby={reasonId}
-                      />
-                      <div>
-                        <div className="protocol-check-title">
-                          <span
-                            className={`led ${support.supported ? 'led--ok' : 'led--muted'}`}
-                            aria-hidden="true"
-                          />
-                          <span>{label}</span>
-                        </div>
-                        <div id={reasonId} className="protocol-check-meta">
-                          {!support.supported
-                            ? support.reason ?? 'Indisponível nesta plataforma.'
-                            : transport}
-                        </div>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-              {protocolError && (
-                <div className="field-error" role="alert">
-                  <AlertCircle size={14} aria-hidden="true" />
-                  <span>{protocolError}</span>
-                </div>
-              )}
-            </div>
-
-            <div className="col-12">
-              <div className="credentials-box">
-                <button
-                  type="button"
-                  className="credentials-toggle"
-                  onClick={() => setShowCredentials((prev) => !prev)}
-                  aria-expanded={showCredentials}
-                  aria-controls="scanner-credentials-panel"
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <Lock size={15} aria-hidden="true" />
-                    <span>
-                      Credenciais opcionais para este scan / conexão (sem reiniciar o programa)
-                    </span>
-                  </span>
-                  {showCredentials ? (
-                    <ChevronUp size={16} aria-hidden="true" />
-                  ) : (
-                    <ChevronDown size={16} aria-hidden="true" />
-                  )}
-                </button>
-
-                {showCredentials && (
-                  <div id="scanner-credentials-panel" className="credentials-content">
-                    <div className="notice-banner notice-banner--info">
-                      <ShieldCheck size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
-                      <span>
-                        As credenciais informadas aqui são usadas apenas em memória
-                        para autenticar o tráfego remoto (OPC UA ou DCOM via{' '}
-                        <span className="mono">LOGON_NETCREDENTIALS_ONLY</span>) sem
-                        trocar o usuário do sistema operacional.{' '}
-                        <strong>Nunca são gravadas em logs ou em disco.</strong>
-                      </span>
-                    </div>
-
-                    <div className="form-grid">
-                      <div className="field col-4">
-                        <label htmlFor="cred-username" className="field-label">
-                          Usuário
-                        </label>
-                        <input
-                          id="cred-username"
-                          name="username"
-                          type="text"
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="input"
-                          placeholder="Ex.: opc_operator"
-                          value={username}
-                          onChange={(event) => setUsername(event.target.value)}
-                          disabled={scanning}
-                        />
-                      </div>
-
-                      <div className="field col-4">
-                        <label htmlFor="cred-domain" className="field-label">
-                          Domínio / Workgroup (opcional)
-                        </label>
-                        <input
-                          id="cred-domain"
-                          name="domain"
-                          type="text"
-                          autoComplete="off"
-                          spellCheck={false}
-                          className="input input--mono"
-                          placeholder="Ex.: PLANTA01 ou ."
-                          value={domain}
-                          onChange={(event) => setDomain(event.target.value)}
-                          disabled={scanning}
-                        />
-                      </div>
-
-                      <div className="field col-4">
-                        <label htmlFor="cred-password" className="field-label">
-                          Senha
-                        </label>
-                        <div className="input-with-action">
-                          <input
-                            id="cred-password"
-                            name="password"
-                            type={revealPassword ? 'text' : 'password'}
-                            autoComplete="new-password"
-                            className="input"
-                            placeholder="Senha da conta remota"
-                            value={password}
-                            onChange={(event) => setPassword(event.target.value)}
-                            disabled={scanning}
-                          />
-                          <button
-                            type="button"
-                            className="input-action-btn"
-                            onClick={() => setRevealPassword((prev) => !prev)}
-                            aria-label={revealPassword ? 'Ocultar senha' : 'Mostrar senha'}
-                          >
-                            {revealPassword ? (
-                              <EyeOff size={15} aria-hidden="true" />
-                            ) : (
-                              <Eye size={15} aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="col-12" style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                type="submit"
-                className="btn btn--primary"
-                disabled={scanning}
-              >
-                {scanning ? (
-                  <Loader2 size={15} className="spin" aria-hidden="true" />
-                ) : (
-                  <Radar size={15} aria-hidden="true" />
-                )}
-                <span>{scanning ? 'Escaneando host…' : 'Iniciar Scan'}</span>
-              </button>
-            </div>
+              <span>{scanning ? 'Escaneando…' : 'Iniciar Scan'}</span>
+            </button>
           </div>
+
+          <div className="scanner-protocol-strip">
+            <div
+              className="protocol-inline-group"
+              role="group"
+              aria-label="Seleção de protocolos"
+            >
+              {protocolItems.map(({ key, label }) => {
+                const support = systemInfo.protocols[key];
+                const isDisabled = !support.supported || scanning;
+                const isChecked = selectedProtocols[key] && support.supported;
+
+                return (
+                  <label
+                    key={key}
+                    htmlFor={`scanner-proto-${key}`}
+                    className={`protocol-inline-pill ${
+                      !support.supported
+                        ? 'protocol-inline-pill--disabled'
+                        : isChecked
+                          ? 'protocol-inline-pill--selected'
+                          : ''
+                    }`}
+                    title={
+                      !support.supported
+                        ? support.reason ?? `${label} indisponível neste SO.`
+                        : PROTOCOL_META[key].shortLegend
+                    }
+                  >
+                    <input
+                      id={`scanner-proto-${key}`}
+                      type="checkbox"
+                      checked={isChecked}
+                      disabled={isDisabled}
+                      onChange={() => toggleProtocol(key)}
+                    />
+                    <span
+                      className={`led ${support.supported ? 'led--ok' : 'led--muted'}`}
+                      aria-hidden="true"
+                    />
+                    <span>{label}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className={`btn btn--sm ${showAdvanced ? 'btn--accent-ghost' : ''}`}
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              aria-expanded={showAdvanced}
+              aria-controls="scanner-advanced-panel"
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              <span>Opções avançadas (Portas / Credenciais)</span>
+              {showAdvanced ? (
+                <ChevronUp size={14} aria-hidden="true" />
+              ) : (
+                <ChevronDown size={14} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+
+          {protocolError && (
+            <div className="field-error" style={{ marginTop: 8 }} role="alert">
+              <AlertCircle size={14} aria-hidden="true" />
+              <span>{protocolError}</span>
+            </div>
+          )}
+
+          {showAdvanced && (
+            <div id="scanner-advanced-panel" className="advanced-drawer">
+              <div className="form-grid">
+                <div className="field col-12">
+                  <div className="field-label">
+                    <label htmlFor="scan-ua-ports">Portas OPC UA</label>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
+                      onClick={() => {
+                        setUaPortsInput(DEFAULT_OPC_UA_PORTS);
+                        setPortsError(null);
+                      }}
+                      disabled={scanning}
+                    >
+                      Restaurar padrão
+                    </button>
+                  </div>
+                  <input
+                    id="scan-ua-ports"
+                    name="uaPorts"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={`input input--mono ${portsError ? 'input--error' : ''}`}
+                    value={uaPortsInput}
+                    onChange={(event) => {
+                      setUaPortsInput(event.target.value);
+                      if (portsError) setPortsError(null);
+                    }}
+                    disabled={!selectedProtocols.opcUa || scanning}
+                    aria-invalid={Boolean(portsError)}
+                    aria-describedby={portsError ? 'scan-ports-error' : undefined}
+                  />
+                  {portsError && (
+                    <div id="scan-ports-error" className="field-error" role="alert">
+                      <AlertCircle size={14} aria-hidden="true" />
+                      <span>{portsError}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="field col-4">
+                  <label htmlFor="cred-username" className="field-label">
+                    Usuário (opcional)
+                  </label>
+                  <input
+                    id="cred-username"
+                    name="username"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input"
+                    placeholder="Ex.: opc_operator"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    disabled={scanning}
+                  />
+                </div>
+
+                <div className="field col-4">
+                  <label htmlFor="cred-domain" className="field-label">
+                    Domínio / Workgroup
+                  </label>
+                  <input
+                    id="cred-domain"
+                    name="domain"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="input input--mono"
+                    placeholder="Ex.: PLANTA01 ou ."
+                    value={domain}
+                    onChange={(event) => setDomain(event.target.value)}
+                    disabled={scanning}
+                  />
+                </div>
+
+                <div className="field col-4">
+                  <label htmlFor="cred-password" className="field-label">
+                    Senha
+                  </label>
+                  <div className="input-with-action">
+                    <input
+                      id="cred-password"
+                      name="password"
+                      type={revealPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      className="input"
+                      placeholder="Senha da conta remota"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      disabled={scanning}
+                    />
+                    <button
+                      type="button"
+                      className="input-action-btn"
+                      onClick={() => setRevealPassword((prev) => !prev)}
+                      aria-label={revealPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                    >
+                      {revealPassword ? (
+                        <EyeOff size={15} aria-hidden="true" />
+                      ) : (
+                        <Eye size={15} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="notice-banner notice-banner--info">
+                <ShieldCheck size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                <span>
+                  Credenciais usadas apenas em memória (OPC UA ou DCOM via{' '}
+                  <span className="mono">LOGON_NETCREDENTIALS_ONLY</span>).{' '}
+                  <strong>Nunca são gravadas em logs ou em disco.</strong>
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       </form>
 
@@ -619,7 +621,7 @@ export function ScannerView({
                     <button
                       type="button"
                       className="btn btn--sm"
-                      onClick={() => setShowCredentials(true)}
+                      onClick={() => setShowAdvanced(true)}
                     >
                       <KeyRound size={13} aria-hidden="true" />
                       <span>Informar usuário e senha</span>
@@ -635,7 +637,7 @@ export function ScannerView({
       <div className="panel" aria-live="polite">
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <h2 className="panel-title">Resultados Consolidados do Scan</h2>
+            <h2 className="panel-title">Resultados do Scan</h2>
             {scanResult && (
               <span className="field-hint mono">
                 {scanResult.host} · {scanResult.durationMs} ms ·{' '}
@@ -673,7 +675,7 @@ export function ScannerView({
             <table className="data-table">
               <thead>
                 <tr>
-                  <th scope="col">Protocolo &amp; Função</th>
+                  <th scope="col">Protocolo</th>
                   <th scope="col">Servidor &amp; Descrição</th>
                   <th scope="col">Endpoint / ProgID</th>
                   <th scope="col">Segurança / Especificações</th>
@@ -695,8 +697,8 @@ export function ScannerView({
                         </h3>
                         <p className="empty-state-desc">
                           {scanResult
-                            ? 'Verifique os diagnósticos por protocolo acima, informe credenciais DCOM se o OPCEnum recusar acesso ou tente Conexão manual.'
-                            : 'Informe o IP ou hostname acima e selecione os protocolos para mapear endpoints OPC UA e servidores Classic registrados no host.'}
+                            ? 'Verifique os diagnósticos acima ou use Conexão manual.'
+                            : 'Informe o IP, hostname ou URL opc.tcp:// acima e clique em Iniciar Scan.'}
                         </p>
                       </div>
                     </td>

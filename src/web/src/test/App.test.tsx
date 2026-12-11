@@ -158,7 +158,7 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     await user.click(screen.getByRole('button', { name: /Autenticar sessão/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Scanner Unificado por IP/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Scanner de IP/i })).toBeInTheDocument();
     });
   });
 
@@ -189,8 +189,8 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     const sidebar = screen.getByLabelText('Navegação do workbench');
     expect(within(sidebar).getByText('RUNNING')).toBeInTheDocument();
 
-    // Navigate to Sistema & Diagnóstico
-    await user.click(screen.getByRole('button', { name: /Sistema & Diagnóstico/i }));
+    // Navigate to Diagnóstico
+    await user.click(screen.getByRole('button', { name: /^Diagnóstico$/i }));
 
     const main = screen.getByRole('main');
     expect(within(main).getByRole('heading', { name: /Sistema & Diagnóstico/i })).toBeInTheDocument();
@@ -276,7 +276,7 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
       const sidebar = screen.getByLabelText('Navegação do workbench');
       expect(within(sidebar).getByText(expectedSidebar)).toBeInTheDocument();
 
-      await user.click(screen.getByRole('button', { name: /Sistema & Diagnóstico/i }));
+      await user.click(screen.getByRole('button', { name: /^Diagnóstico$/i }));
 
       const main = screen.getByRole('main');
       expect(within(main).getByText(expectedBadge)).toBeInTheDocument();
@@ -320,8 +320,8 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     expect(daCheckbox).toBeDisabled();
     expect(aeCheckbox).toBeDisabled();
 
-    // Navigate to Sistema & Diagnóstico and verify reasons + unsupported worker
-    await user.click(screen.getByRole('button', { name: /Sistema & Diagnóstico/i }));
+    // Navigate to Diagnóstico and verify reasons + unsupported worker
+    await user.click(screen.getByRole('button', { name: /^Diagnóstico$/i }));
 
     const main = screen.getByRole('main');
     expect(within(main).getByText('linux-x64')).toBeInTheDocument();
@@ -440,7 +440,7 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
       expect(screen.getByText('IA OPC Client')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole('button', { name: /Sistema & Diagnóstico/i }));
+    await user.click(screen.getByRole('button', { name: /^Diagnóstico$/i }));
 
     expect(container.querySelector('img')).toBeNull();
     expect(screen.getAllByText(xssPayload).length).toBeGreaterThanOrEqual(2);
@@ -513,21 +513,22 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /Scanner Unificado por IP/i })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Scanner de IP/i })).toBeInTheDocument();
     });
 
     // Submitting empty host displays inline error
     await user.click(screen.getByRole('button', { name: /Iniciar Scan/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/Informe um endereço IP ou hostname válido/i);
 
-    // Fill host and open optional credentials section
+    // Fill host and open collapsible Opções avançadas (Portas / Credenciais)
     await user.type(screen.getByLabelText(/IP ou Hostname alvo/i), '192.168.10.50');
+    expect(screen.queryByLabelText(/Portas OPC UA/i)).not.toBeInTheDocument();
     await user.click(
-      screen.getByRole('button', { name: /Credenciais opcionais/i }),
+      screen.getByRole('button', { name: /Opções avançadas/i }),
     );
     expect(screen.getByText(/Nunca são gravadas em logs ou em disco/i)).toBeInTheDocument();
 
-    // Default OPC UA ports present
+    // Default OPC UA ports present inside advanced drawer
     expect(screen.getByLabelText(/Portas OPC UA/i)).toHaveValue(
       '4840, 4841, 4843, 49320, 53530',
     );
@@ -543,21 +544,21 @@ describe('IA OPC Client v2 — Frontend SPA', () => {
     await user.click(screen.getByRole('button', { name: /Alternar para tema claro/i }));
     expect(document.documentElement.dataset.theme).toBe('light');
 
-    // Navigate through all remaining workbench sections
-    await user.click(screen.getByRole('button', { name: /Servidores & Explorer/i }));
+    // Navigate through all remaining workbench sections via grouped sidebar
+    await user.click(screen.getByRole('button', { name: /^Explorer$/i }));
     expect(screen.getByRole('heading', { name: /Servidores & Explorer/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Monitoramento \(UA \/ DA\)/i }));
+    await user.click(screen.getByRole('button', { name: /^Monitoramento$/i }));
     expect(screen.getByRole('heading', { name: /Monitoramento \(UA \/ DA\)/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Exportar CSV/i })).toBeDisabled();
 
-    await user.click(screen.getByRole('button', { name: /Alarmes & Eventos \(A&E\)/i }));
+    await user.click(screen.getByRole('button', { name: /Alarmes \(A&E\)/i }));
     expect(screen.getByRole('heading', { name: /Alarmes & Eventos \(OPC A&E\)/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Certificados \(PKI\)/i }));
+    await user.click(screen.getByRole('button', { name: /^Certificados$/i }));
     expect(screen.getByRole('heading', { name: /Certificados OPC UA \(PKI\)/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Assistente DCOM/i }));
+    await user.click(screen.getByRole('button', { name: /^DCOM$/i }));
     expect(screen.getByRole('heading', { name: /Assistente DCOM \(OPC DA \/ A&E\)/i })).toBeInTheDocument();
   });
 });

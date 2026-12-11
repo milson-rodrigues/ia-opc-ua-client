@@ -381,9 +381,12 @@ public sealed class OpcUaIntegrationTests(InMemoryOpcUaTestServer uaServer)
         Assert.NotNull(scanResp);
         Assert.Equal("127.0.0.1", scanResp.Host);
 
-        var discovered = Assert.Single(scanResp.Servers, s => s.Protocol == OpcProtocol.OpcUa);
+        var discovered = Assert.Single(
+            scanResp.Servers,
+            s => s.Protocol == OpcProtocol.OpcUa &&
+                 string.Equals(s.ApplicationUri, "urn:127.0.0.1:IaOpcTestPlantServer", StringComparison.Ordinal));
         Assert.Equal(InMemoryOpcUaTestServer.ServerApplicationName, discovered.Name);
-        Assert.Equal("urn:127.0.0.1:IaOpcTestPlantServer", discovered.ApplicationUri);
+        Assert.Contains($":{uaServer.Port}", discovered.EndpointOrProgId, StringComparison.Ordinal);
         Assert.Contains("UA 1.05", discovered.OpcSpecifications);
         Assert.False(discovered.RequiresCredentialsHint);
         Assert.Contains(discovered.Endpoints, ep => ep.SecurityMode == OpcUaSecurityMode.None);
@@ -394,6 +397,64 @@ public sealed class OpcUaIntegrationTests(InMemoryOpcUaTestServer uaServer)
 
         var uaResult = Assert.Single(scanResp.ProtocolResults, r => r.Protocol == OpcProtocol.OpcUa);
         Assert.Equal(ProtocolScanStatus.Ok, uaResult.Status);
+    }
+
+    [Theory]
+    [InlineData("opc.tcp://127.0.0.1:{0}")]
+    [InlineData("127.0.0.1:{0}")]
+    public async Task Scan_WithOpcTcpUrlOrHostPort_UsesExplicitPortWithDefaultUaPorts(string hostTemplate)
+    {
+        using var factory = new HubWebApplicationFactory();
+        using var client = CreateAuthenticatedClient(factory);
+
+        // Intentionally use default UaPorts (which do NOT include the ephemeral uaServer.Port)
+        var scanReq = new IpScanRequest
+        {
+            Host = string.Format(System.Globalization.CultureInfo.InvariantCulture, hostTemplate, uaServer.Port),
+            Protocols = [OpcProtocol.OpcUa],
+            UaPorts = IpScanRequest.CreateDefaultUaPorts(),
+            TimeoutMs = 5000
+        };
+
+        Assert.DoesNotContain(uaServer.Port, scanReq.UaPorts);
+
+        using var response = await client.PostAsJsonAsync("/api/scan", scanReq, ContractJson.SerializerOptions);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var scanResp = await response.Content.ReadFromJsonAsync<IpScanResponse>(ContractJson.SerializerOptions);
+        Assert.NotNull(scanResp);
+        Assert.Equal("127.0.0.1", scanResp.Host);
+
+        var discovered = Assert.Single(
+            scanResp.Servers,
+            s => s.Protocol == OpcProtocol.OpcUa &&
+                 string.Equals(s.ApplicationUri, "urn:127.0.0.1:IaOpcTestPlantServer", StringComparison.Ordinal));
+        Assert.Equal(InMemoryOpcUaTestServer.ServerApplicationName, discovered.Name);
+        Assert.Contains($":{uaServer.Port}", discovered.EndpointOrProgId, StringComparison.Ordinal);
+
+        var uaResult = Assert.Single(scanResp.ProtocolResults, r => r.Protocol == OpcProtocol.OpcUa);
+        Assert.Equal(ProtocolScanStatus.Ok, uaResult.Status);
+    }
+
+    [Fact]
+    public async Task Scan_InvalidSchemeHttp_Returns400BadRequest()
+    {
+        using var factory = new HubWebApplicationFactory();
+        using var client = CreateAuthenticatedClient(factory);
+
+        var scanReq = new IpScanRequest
+        {
+            Host = "http://127.0.0.1:4840",
+            Protocols = [OpcProtocol.OpcUa],
+            TimeoutMs = 2000
+        };
+
+        using var response = await client.PostAsJsonAsync("/api/scan", scanReq, ContractJson.SerializerOptions);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("invalid_host", doc.RootElement.GetProperty("error").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("message").GetString()));
     }
 
     [Fact]

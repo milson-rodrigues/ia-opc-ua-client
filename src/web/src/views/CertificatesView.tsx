@@ -27,7 +27,7 @@ import type { CertificateInfo, CertificateTrustAction } from '../types/hub';
 import { readFileAsBase64, triggerBlobDownload } from '../utils/exportData';
 import { formatUtcTimestamp } from '../utils/formatters';
 
-type CertTab = 'trusted' | 'rejected';
+type CertTab = 'trusted' | 'rejected' | 'import';
 
 function getValidityBadge(notAfterUtc: string): {
   label: string;
@@ -239,15 +239,9 @@ export function CertificatesView() {
   return (
     <section aria-labelledby="certificates-heading">
       <div className="view-header">
-        <div>
-          <h1 id="certificates-heading" className="view-title">
-            Certificados OPC UA (PKI)
-          </h1>
-          <p className="view-subtitle">
-            Gerencie o certificado de aplicação próprio do IA OPC Client e aprove,
-            rejeite, importe ou remova certificados de servidores OPC UA.
-          </p>
-        </div>
+        <h1 id="certificates-heading" className="view-title">
+          Certificados OPC UA (PKI)
+        </h1>
 
         <div className="view-actions">
           <button
@@ -280,17 +274,17 @@ export function CertificatesView() {
         </div>
       )}
 
-      {/* Own Certificate Card */}
+      {/* Compact Own Certificate Summary */}
       <div className="panel">
         <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <h2 className="panel-title">
             <FileKey2 size={15} aria-hidden="true" />
-            <span>Certificado Próprio da Aplicação (Own)</span>
-          </h2>
-          <div className="toolbar-inline">
+            <span>Certificado Próprio (Own)</span>
             {ownValidity && (
               <span className={ownValidity.className}>{ownValidity.label}</span>
             )}
+          </h2>
+          <div className="toolbar-inline">
             <button
               type="button"
               className="btn btn--sm"
@@ -333,45 +327,31 @@ export function CertificatesView() {
 
         {loading && !ownCert ? (
           <div className="empty-state" aria-busy="true">
-            <Loader2 size={20} className="spin" aria-hidden="true" />
+            <Loader2 size={18} className="spin" aria-hidden="true" />
             <h3 className="empty-state-title">Carregando certificado próprio…</h3>
           </div>
         ) : !ownCert ? (
           <div className="empty-state">
-            <span className="empty-state-icon" aria-hidden="true">
-              <FileKey2 size={18} />
-            </span>
             <h3 className="empty-state-title">Certificado próprio não encontrado</h3>
             <p className="empty-state-desc">
-              Clique em &ldquo;Regenerar&rdquo; para criar o par de chaves X.509 local
-              do IA OPC Client no diretório portátil.
+              Clique em &ldquo;Regenerar&rdquo; para criar o certificado local.
             </p>
           </div>
         ) : (
-          <div className="kv-list">
-            <div className="kv-row">
-              <span className="kv-key">Subject</span>
-              <span className="kv-val mono">{ownCert.subject}</span>
+          <div className="cert-own-grid">
+            <div className="cert-own-item">
+              <span className="cert-own-label">Subject</span>
+              <span className="cert-own-value mono">{ownCert.subject}</span>
             </div>
-            <div className="kv-row">
-              <span className="kv-key">Issuer</span>
-              <span className="kv-val mono">{ownCert.issuer}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">ApplicationUri</span>
-              <span className="kv-val mono">{ownCert.applicationUri ?? '—'}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">Thumbprint (SHA-1)</span>
-              <span
-                className="kv-val"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}
-              >
-                <span className="mono">{ownCert.thumbprint}</span>
+
+            <div className="cert-own-item">
+              <span className="cert-own-label">Thumbprint (SHA-1)</span>
+              <div className="toolbar-inline" style={{ gap: 6 }}>
+                <span className="cert-own-value mono">{ownCert.thumbprint}</span>
                 <button
                   type="button"
                   className="btn btn--sm"
-                  style={{ minHeight: 26, padding: '0 8px' }}
+                  style={{ minHeight: 24, padding: '0 6px', fontSize: 11 }}
                   onClick={() => void handleCopyThumbprint(ownCert.thumbprint)}
                   aria-label="Copiar thumbprint do certificado próprio"
                 >
@@ -384,11 +364,12 @@ export function CertificatesView() {
                     {copiedThumbprint === ownCert.thumbprint ? 'Copiado' : 'Copiar'}
                   </span>
                 </button>
-              </span>
+              </div>
             </div>
-            <div className="kv-row">
-              <span className="kv-key">Validade (UTC)</span>
-              <span className="kv-val mono">
+
+            <div className="cert-own-item">
+              <span className="cert-own-label">Validade (UTC)</span>
+              <span className="cert-own-value mono">
                 {formatUtcTimestamp(ownCert.notBeforeUtc)} →{' '}
                 {formatUtcTimestamp(ownCert.notAfterUtc)}
               </span>
@@ -397,69 +378,7 @@ export function CertificatesView() {
         )}
       </div>
 
-      {/* Import Certificate Panel */}
-      <div className="panel">
-        <div className="panel-header">
-          <h2 className="panel-title">
-            <Upload size={15} aria-hidden="true" />
-            <span>Importar Certificado de Servidor (.der / .cer)</span>
-          </h2>
-        </div>
-        <div className="panel-body">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 16,
-              flexWrap: 'wrap',
-            }}
-          >
-            <label
-              htmlFor="cert-import-trust"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
-            >
-              <input
-                id="cert-import-trust"
-                type="checkbox"
-                checked={importTrust}
-                onChange={(e) => setImportTrust(e.target.checked)}
-                disabled={importing}
-              />
-              <span>Importar diretamente para a lista de Confiáveis (Trusted)</span>
-            </label>
-
-            <div className="toolbar-inline">
-              <input
-                ref={fileInputRef}
-                id="cert-import-file"
-                type="file"
-                accept=".der,.cer,.crt,.pem"
-                className="sr-only"
-                onChange={(e) => void handleFileChange(e)}
-                disabled={importing}
-              />
-              <button
-                type="button"
-                className="btn btn--primary btn--sm"
-                disabled={importing}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {importing ? (
-                  <Loader2 size={14} className="spin" aria-hidden="true" />
-                ) : (
-                  <Upload size={14} aria-hidden="true" />
-                )}
-                <span>
-                  {importing ? 'Importando…' : 'Selecionar arquivo .der / .cer'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Trusted & Rejected Tabs */}
+      {/* Trusted, Rejected & Import Tabs */}
       <div className="panel">
         <div className="tabs-bar" role="tablist" aria-label="Repositórios de certificados">
           <button
@@ -467,12 +386,12 @@ export function CertificatesView() {
             role="tab"
             id="tab-trusted"
             aria-selected={activeTab === 'trusted'}
-            aria-controls="panel-certificates-list"
+            aria-controls="panel-certificates-content"
             className={`tab-btn ${activeTab === 'trusted' ? 'tab-btn--active' : ''}`}
             onClick={() => setActiveTab('trusted')}
           >
             <ShieldCheck size={15} aria-hidden="true" />
-            <span>Confiáveis (Trusted)</span>
+            <span>Confiáveis</span>
             <span className="badge badge--ok">{trustedCerts.length}</span>
           </button>
 
@@ -481,12 +400,12 @@ export function CertificatesView() {
             role="tab"
             id="tab-rejected"
             aria-selected={activeTab === 'rejected'}
-            aria-controls="panel-certificates-list"
+            aria-controls="panel-certificates-content"
             className={`tab-btn ${activeTab === 'rejected' ? 'tab-btn--active' : ''}`}
             onClick={() => setActiveTab('rejected')}
           >
             <ShieldAlert size={15} aria-hidden="true" />
-            <span>Rejeitados (Rejected)</span>
+            <span>Rejeitados</span>
             <span
               className={`badge ${
                 rejectedCerts.length > 0 ? 'badge--warn' : 'badge--neutral'
@@ -495,128 +414,196 @@ export function CertificatesView() {
               {rejectedCerts.length}
             </span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-import"
+            aria-selected={activeTab === 'import'}
+            aria-controls="panel-certificates-content"
+            className={`tab-btn ${activeTab === 'import' ? 'tab-btn--active' : ''}`}
+            onClick={() => setActiveTab('import')}
+          >
+            <Upload size={15} aria-hidden="true" />
+            <span>Importar</span>
+          </button>
         </div>
 
         <div
-          id="panel-certificates-list"
+          id="panel-certificates-content"
           role="tabpanel"
-          aria-labelledby={activeTab === 'trusted' ? 'tab-trusted' : 'tab-rejected'}
-          className="panel-body panel-body--flush"
+          aria-labelledby={`tab-${activeTab}`}
+          className={
+            activeTab === 'import' ? 'panel-body' : 'panel-body panel-body--flush'
+          }
         >
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Subject / ApplicationUri</th>
-                  <th scope="col">Thumbprint</th>
-                  <th scope="col">Validade</th>
-                  <th scope="col">Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedList.length === 0 ? (
-                  <tr>
-                    <td colSpan={4} style={{ padding: 0, borderBottom: 0 }}>
-                      <div className="empty-state">
-                        <span className="empty-state-icon" aria-hidden="true">
-                          {activeTab === 'trusted' ? (
-                            <ShieldCheck size={20} />
-                          ) : (
-                            <ShieldAlert size={20} />
-                          )}
-                        </span>
-                        <h3 className="empty-state-title">
-                          {activeTab === 'trusted'
-                            ? 'Nenhum certificado confiável armazenado'
-                            : 'Nenhum certificado rejeitado pendente'}
-                        </h3>
-                        <p className="empty-state-desc">
-                          {activeTab === 'trusted'
-                            ? 'Importe um arquivo .der/.cer acima ou aprove um certificado rejeitado após conectar-se a um servidor OPC UA.'
-                            : 'Quando você se conectar a um servidor OPC UA com certificado desconhecido, ele aparecerá aqui para revisão e aprovação.'}
-                        </p>
-                      </div>
-                    </td>
-                  </tr>
-                ) : (
-                  displayedList.map((cert) => {
-                    const validity = getValidityBadge(cert.notAfterUtc);
-                    const isBusy = busyThumbprint === cert.thumbprint;
-                    return (
-                      <tr key={`${cert.store}-${cert.thumbprint}`}>
-                        <td>
-                          <div className="server-cell-title">{cert.subject}</div>
-                          {cert.applicationUri && (
-                            <div className="field-hint mono" style={{ marginTop: 2 }}>
-                              {cert.applicationUri}
-                            </div>
-                          )}
-                          <div className="field-hint" style={{ marginTop: 2 }}>
-                            Emissor: {cert.issuer}
-                          </div>
-                        </td>
-                        <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                          {cert.thumbprint}
-                        </td>
-                        <td>
-                          <div>
-                            <span className={validity.className}>{validity.label}</span>
-                          </div>
-                          <div className="field-hint mono" style={{ marginTop: 4 }}>
-                            até {formatUtcTimestamp(cert.notAfterUtc)}
-                          </div>
-                        </td>
-                        <td>
-                          <div className="toolbar-inline">
-                            {activeTab === 'rejected' ? (
-                              <button
-                                type="button"
-                                className="btn btn--primary btn--sm"
-                                disabled={isBusy}
-                                onClick={() => void handleTrustAction(cert, 'trust')}
-                              >
-                                {isBusy ? (
-                                  <Loader2 size={13} className="spin" aria-hidden="true" />
-                                ) : (
-                                  <ShieldCheck size={13} aria-hidden="true" />
-                                )}
-                                <span>Confiar</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn btn--sm"
-                                disabled={isBusy}
-                                onClick={() => void handleTrustAction(cert, 'reject')}
-                              >
-                                {isBusy ? (
-                                  <Loader2 size={13} className="spin" aria-hidden="true" />
-                                ) : (
-                                  <ShieldX size={13} aria-hidden="true" />
-                                )}
-                                <span>Rejeitar</span>
-                              </button>
-                            )}
+          {activeTab === 'import' ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 16,
+                flexWrap: 'wrap',
+              }}
+            >
+              <label
+                htmlFor="cert-import-trust"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  id="cert-import-trust"
+                  type="checkbox"
+                  checked={importTrust}
+                  onChange={(e) => setImportTrust(e.target.checked)}
+                  disabled={importing}
+                />
+                <span>Importar diretamente para Confiáveis (Trusted)</span>
+              </label>
 
-                            <button
-                              type="button"
-                              className="btn btn--danger-ghost btn--sm"
-                              disabled={isBusy}
-                              onClick={() => void handleTrustAction(cert, 'delete')}
-                              aria-label={`Remover certificado ${cert.subject}`}
-                            >
-                              <Trash2 size={13} aria-hidden="true" />
-                              <span>Remover</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+              <div className="toolbar-inline">
+                <input
+                  ref={fileInputRef}
+                  id="cert-import-file"
+                  type="file"
+                  accept=".der,.cer,.crt,.pem"
+                  className="sr-only"
+                  onChange={(e) => void handleFileChange(e)}
+                  disabled={importing}
+                />
+                <button
+                  type="button"
+                  className="btn btn--primary btn--sm"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {importing ? (
+                    <Loader2 size={14} className="spin" aria-hidden="true" />
+                  ) : (
+                    <Upload size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {importing ? 'Importando…' : 'Selecionar arquivo .der / .cer'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Subject / ApplicationUri</th>
+                    <th scope="col">Thumbprint</th>
+                    <th scope="col">Validade</th>
+                    <th scope="col">Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedList.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} style={{ padding: 0, borderBottom: 0 }}>
+                        <div className="empty-state">
+                          <span className="empty-state-icon" aria-hidden="true">
+                            {activeTab === 'trusted' ? (
+                              <ShieldCheck size={20} />
+                            ) : (
+                              <ShieldAlert size={20} />
+                            )}
+                          </span>
+                          <h3 className="empty-state-title">
+                            {activeTab === 'trusted'
+                              ? 'Nenhum certificado confiável armazenado'
+                              : 'Nenhum certificado rejeitado pendente'}
+                          </h3>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    displayedList.map((cert) => {
+                      const validity = getValidityBadge(cert.notAfterUtc);
+                      const isBusy = busyThumbprint === cert.thumbprint;
+                      return (
+                        <tr key={`${cert.store}-${cert.thumbprint}`}>
+                          <td>
+                            <div className="server-cell-title">{cert.subject}</div>
+                            {cert.applicationUri && (
+                              <div className="field-hint mono" style={{ marginTop: 2 }}>
+                                {cert.applicationUri}
+                              </div>
+                            )}
+                            <div className="field-hint" style={{ marginTop: 2 }}>
+                              Emissor: {cert.issuer}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                            {cert.thumbprint}
+                          </td>
+                          <td>
+                            <div>
+                              <span className={validity.className}>{validity.label}</span>
+                            </div>
+                            <div className="field-hint mono" style={{ marginTop: 4 }}>
+                              até {formatUtcTimestamp(cert.notAfterUtc)}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="toolbar-inline">
+                              {activeTab === 'rejected' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn--primary btn--sm"
+                                  disabled={isBusy}
+                                  onClick={() => void handleTrustAction(cert, 'trust')}
+                                >
+                                  {isBusy ? (
+                                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                                  ) : (
+                                    <ShieldCheck size={13} aria-hidden="true" />
+                                  )}
+                                  <span>Confiar</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn--sm"
+                                  disabled={isBusy}
+                                  onClick={() => void handleTrustAction(cert, 'reject')}
+                                >
+                                  {isBusy ? (
+                                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                                  ) : (
+                                    <ShieldX size={13} aria-hidden="true" />
+                                  )}
+                                  <span>Rejeitar</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                className="btn btn--danger-ghost btn--sm"
+                                disabled={isBusy}
+                                onClick={() => void handleTrustAction(cert, 'delete')}
+                                aria-label={`Remover certificado ${cert.subject}`}
+                              >
+                                <Trash2 size={13} aria-hidden="true" />
+                                <span>Remover</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 

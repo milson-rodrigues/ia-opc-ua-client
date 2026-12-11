@@ -28,6 +28,7 @@ import type {
   DiscoveredServer,
   MonitoredTagItem,
   NavSectionId,
+  ProtocolKey,
   RealtimeStatus,
   ServerSession,
   SessionPhase,
@@ -35,6 +36,7 @@ import type {
   TagValue,
   ThemeMode,
 } from './types/hub';
+import { isMonitorableTagNode } from './utils/treeTraversal';
 import { AlarmsView } from './views/AlarmsView';
 import { CertificatesView } from './views/CertificatesView';
 import { DcomAssistantView } from './views/DcomAssistantView';
@@ -60,6 +62,18 @@ function getInitialTheme(): ThemeMode {
 
 function makeTagKey(sessionId: string, nodeId: string): string {
   return `${sessionId}::${nodeId}`;
+}
+
+function isSessionNotFoundError(reason: unknown): boolean {
+  if (reason instanceof HubApiError) {
+    if (reason.status === 404) return true;
+    const text = `${reason.detail ?? ''} ${reason.message}`.toLowerCase();
+    return text.includes('session_not_found');
+  }
+  if (reason instanceof Error) {
+    return reason.message.toLowerCase().includes('session_not_found');
+  }
+  return false;
 }
 
 export interface AppProps {
@@ -91,6 +105,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     string | null
   >(null);
   const [monitoredTags, setMonitoredTags] = useState<MonitoredTagItem[]>([]);
+  const [monitoringRunning, setMonitoringRunning] = useState(false);
   const [alarms, setAlarms] = useState<AlarmEvent[]>([]);
   const [subscribedAlarmSessions, setSubscribedAlarmSessions] = useState<
     Record<string, boolean>
@@ -107,6 +122,10 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   const bootstrapStartedRef = useRef(false);
   const sessionsRef = useRef<ServerSession[]>(sessions);
   sessionsRef.current = sessions;
+  const monitoredTagsRef = useRef<MonitoredTagItem[]>(monitoredTags);
+  monitoredTagsRef.current = monitoredTags;
+  const monitoringRunningRef = useRef<boolean>(monitoringRunning);
+  monitoringRunningRef.current = monitoringRunning;
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -117,39 +136,47 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     }
   }, [theme]);
 
-  const applyTagValues = useCallback((values: TagValue[]) => {
-    if (values.length === 0) return;
-    setMonitoredTags((prev) => {
-      const byKey = new Map(prev.map((item) => [item.key, item]));
-      for (const tv of values) {
-        const key = makeTagKey(tv.sessionId, tv.nodeId);
-        const existing = byKey.get(key);
-        if (existing) {
+  const syncSystemInfoSilently = useCallback(async () => {
+    try {
+      const info = await getSystemInfo();
+      setSystemInfo(info);
+      setLastUpdatedUtc(new Date().toISOString());
+    } catch {
+      // Non-fatal background sync for Worker Classic status
+    }
+  }, []);
+
+  const applyTagValues = useCallback(
+    (values: TagValue[], options: { allowPaused?: boolean } = {}) => {
+      if (values.length === 0) return;
+      const allowPaused = Boolean(options.allowPaused);
+      if (!allowPaused && !monitoringRunningRef.current) {
+        return;
+      }
+      setMonitoredTags((prev) => {
+        const byKey = new Map(prev.map((item) => [item.key, item]));
+        let changed = false;
+        for (const tv of values) {
+          const key = makeTagKey(tv.sessionId, tv.nodeId);
+          const existing = byKey.get(key);
+          if (!existing) {
+            continue;
+          }
+          if (existing.paused && !allowPaused) {
+            continue;
+          }
           byKey.set(key, {
             ...existing,
             displayName: tv.displayName || existing.displayName,
             latestValue: tv,
           });
-        } else {
-          const session = sessionsRef.current.find(
-            (s) => s.sessionId === tv.sessionId,
-          );
-          byKey.set(key, {
-            key,
-            sessionId: tv.sessionId,
-            sessionDisplayName:
-              session?.displayName || session?.endpointOrProgId || tv.sessionId,
-            nodeId: tv.nodeId,
-            displayName: tv.displayName || tv.nodeId,
-            protocol: tv.protocol,
-            samplingIntervalMs: 1000,
-            latestValue: tv,
-          });
+          changed = true;
         }
-      }
-      return Array.from(byKey.values());
-    });
-  }, []);
+        return changed ? Array.from(byKey.values()) : prev;
+      });
+    },
+    [],
+  );
 
   const mergeAlarmEvents = useCallback((incoming: AlarmEvent[]) => {
     if (incoming.length === 0) return;
@@ -173,7 +200,13 @@ export function App({ initialSection = 'scanner' }: AppProps) {
 
   const removeSessionLocally = useCallback((sessionId: string) => {
     setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
-    setMonitoredTags((prev) => prev.filter((t) => t.sessionId !== sessionId));
+    setMonitoredTags((prev) => {
+      const next = prev.filter((t) => t.sessionId !== sessionId);
+      if (next.length === 0) {
+        setMonitoringRunning(false);
+      }
+      return next;
+    });
     setSubscribedAlarmSessions((prev) => {
       if (!(sessionId in prev)) {
         return prev;
@@ -207,6 +240,23 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   const refreshSessions = useCallback(async () => {
     const list = await getSessions();
     setSessions(list);
+    const activeIds = new Set(list.map((s) => s.sessionId));
+    setMonitoredTags((prev) => {
+      const next = prev.filter((item) => activeIds.has(item.sessionId));
+      if (next.length === 0) {
+        setMonitoringRunning(false);
+      }
+      return next;
+    });
+    setSubscribedAlarmSessions((prev) => {
+      const next: Record<string, boolean> = {};
+      for (const [id, active] of Object.entries(prev)) {
+        if (activeIds.has(id)) {
+          next[id] = active;
+        }
+      }
+      return next;
+    });
   }, []);
 
   // Connect SignalR and load active sessions once authenticated
@@ -228,9 +278,14 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       });
 
     const realtime = createOpcRealtimeClient({
-      onTagValuesUpdated: applyTagValues,
+      onTagValuesUpdated: (values) => applyTagValues(values),
       onAlarmEventsReceived: mergeAlarmEvents,
-      onSessionStateChanged: upsertSession,
+      onSessionStateChanged: (session) => {
+        upsertSession(session);
+        if (session.protocol === 'opcDa' || session.protocol === 'opcAe') {
+          void syncSystemInfoSilently();
+        }
+      },
       onStatusChanged: (status) => {
         if (!cancelled) {
           setRealtimeStatus(status);
@@ -244,7 +299,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       cancelled = true;
       void realtime.stop();
     };
-  }, [phase, applyTagValues, mergeAlarmEvents, upsertSession]);
+  }, [phase, applyTagValues, mergeAlarmEvents, upsertSession, syncSystemInfoSilently]);
 
   const fetchHubTelemetry = useCallback(async () => {
     const info = await getSystemInfo();
@@ -396,62 +451,180 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     setConnectModalOpen(false);
     setConnectTargetServer(null);
     setActiveSection('explorer');
-  };
-
-  const handleDisconnectSession = async (sessionId: string) => {
-    await disconnectSession(sessionId);
-    removeSessionLocally(sessionId);
-  };
-
-  const subscribeAndRegisterTag = async (
-    session: ServerSession,
-    nodeId: string,
-    displayName: string,
-    samplingIntervalMs = 1000,
-  ) => {
-    await subscribeTags({
-      sessionId: session.sessionId,
-      nodeIds: [nodeId],
-      samplingIntervalMs,
-    });
-
-    const key = makeTagKey(session.sessionId, nodeId);
-    setMonitoredTags((prev) => {
-      if (prev.some((t) => t.key === key)) {
-        return prev;
-      }
-      return [
-        ...prev,
-        {
-          key,
-          sessionId: session.sessionId,
-          sessionDisplayName: session.displayName || session.endpointOrProgId,
-          nodeId,
-          displayName,
-          protocol: session.protocol,
-          samplingIntervalMs,
-          latestValue: null,
-        },
-      ];
-    });
-
-    // Perform an immediate initial read so the value shows up immediately
-    try {
-      const initialValues = await readTags({
-        sessionId: session.sessionId,
-        nodeIds: [nodeId],
-      });
-      applyTagValues(initialValues);
-    } catch {
-      // SignalR will deliver subsequent updates
+    if (session.protocol === 'opcDa' || session.protocol === 'opcAe') {
+      void syncSystemInfoSilently();
     }
   };
 
-  const handleMonitorNode = async (session: ServerSession, node: BrowseNode) => {
-    await subscribeAndRegisterTag(
+  const handleDisconnectSession = async (sessionId: string) => {
+    const targetSession = sessionsRef.current.find(
+      (s) => s.sessionId === sessionId,
+    );
+    await disconnectSession(sessionId);
+    removeSessionLocally(sessionId);
+    if (
+      targetSession &&
+      (targetSession.protocol === 'opcDa' || targetSession.protocol === 'opcAe')
+    ) {
+      void syncSystemInfoSilently();
+    }
+  };
+
+  const handleScanCompleted = useCallback(
+    (protocols: ProtocolKey[]) => {
+      if (protocols.includes('opcDa') || protocols.includes('opcAe')) {
+        void syncSystemInfoSilently();
+      }
+    },
+    [syncSystemInfoSilently],
+  );
+
+  const registerMonitoredBatch = async (
+    session: ServerSession,
+    entries: { nodeId: string; displayName: string }[],
+    samplingIntervalMs = 1000,
+  ): Promise<{ addedCount: number; totalCount: number; isRunning: boolean }> => {
+    const uniqueByNodeId = new Map<string, string>();
+    for (const entry of entries) {
+      if (!uniqueByNodeId.has(entry.nodeId)) {
+        uniqueByNodeId.set(entry.nodeId, entry.displayName || entry.nodeId);
+      }
+    }
+
+    const nodeIds = Array.from(uniqueByNodeId.keys());
+    const currentlyRunning = monitoringRunningRef.current;
+    if (nodeIds.length === 0) {
+      return { addedCount: 0, totalCount: 0, isRunning: currentlyRunning };
+    }
+
+    const existingByKey = new Map(
+      monitoredTagsRef.current.map((t) => [t.key, t]),
+    );
+    const nodeIdsToSubscribe = currentlyRunning
+      ? nodeIds.filter((nodeId) => {
+          const existing = existingByKey.get(
+            makeTagKey(session.sessionId, nodeId),
+          );
+          return !existing || existing.paused;
+        })
+      : [];
+
+    let stoppedDuringSubscribe = false;
+
+    // Only subscribe immediately if Monitoring is already running;
+    // when Stopped, register tags in Stopped state without calling /api/monitoring/subscribe.
+    if (currentlyRunning && nodeIdsToSubscribe.length > 0) {
+      await subscribeTags({
+        sessionId: session.sessionId,
+        nodeIds: nodeIdsToSubscribe,
+        samplingIntervalMs,
+      });
+
+      if (!monitoringRunningRef.current) {
+        stoppedDuringSubscribe = true;
+        try {
+          await unsubscribeTags({
+            sessionId: session.sessionId,
+            nodeIds: nodeIdsToSubscribe,
+          });
+        } catch {
+          // Ignore cleanup errors if the session was closed or already unsubscribed
+        }
+      }
+    }
+
+    const effectiveRunning =
+      currentlyRunning &&
+      !stoppedDuringSubscribe &&
+      monitoringRunningRef.current;
+
+    const existingKeys = new Set(monitoredTagsRef.current.map((t) => t.key));
+    let addedCount = 0;
+    for (const nodeId of nodeIds) {
+      if (!existingKeys.has(makeTagKey(session.sessionId, nodeId))) {
+        addedCount += 1;
+      }
+    }
+
+    setMonitoredTags((prev) => {
+      const byKey = new Map(prev.map((item) => [item.key, item]));
+      for (const [nodeId, displayName] of uniqueByNodeId.entries()) {
+        const key = makeTagKey(session.sessionId, nodeId);
+        const existing = byKey.get(key);
+        if (existing) {
+          byKey.set(key, {
+            ...existing,
+            displayName: displayName || existing.displayName,
+            samplingIntervalMs,
+            paused: !effectiveRunning,
+          });
+        } else {
+          byKey.set(key, {
+            key,
+            sessionId: session.sessionId,
+            sessionDisplayName: session.displayName || session.endpointOrProgId,
+            nodeId,
+            displayName,
+            protocol: session.protocol,
+            samplingIntervalMs,
+            paused: !effectiveRunning,
+            latestValue: null,
+          });
+        }
+      }
+      return Array.from(byKey.values());
+    });
+
+    if (effectiveRunning && nodeIdsToSubscribe.length > 0) {
+      try {
+        const initialValues = await readTags({
+          sessionId: session.sessionId,
+          nodeIds: nodeIdsToSubscribe,
+        });
+        if (monitoringRunningRef.current) {
+          applyTagValues(initialValues, { allowPaused: true });
+        }
+      } catch {
+        // SignalR will deliver subsequent updates
+      }
+    }
+
+    return {
+      addedCount,
+      totalCount: nodeIds.length,
+      isRunning: effectiveRunning,
+    };
+  };
+
+  const handleMonitorNode = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ): Promise<{ addedCount: number; totalCount: number; isRunning: boolean }> => {
+    if (!isMonitorableTagNode(node)) {
+      return {
+        addedCount: 0,
+        totalCount: 0,
+        isRunning: monitoringRunningRef.current,
+      };
+    }
+    return registerMonitoredBatch(
       session,
-      node.nodeId,
-      node.displayName || node.nodeId,
+      [{ nodeId: node.nodeId, displayName: node.displayName || node.nodeId }],
+      1000,
+    );
+  };
+
+  const handleMonitorNodesBatch = async (
+    session: ServerSession,
+    nodes: BrowseNode[],
+  ) => {
+    const leafNodes = nodes.filter(isMonitorableTagNode);
+    return registerMonitoredBatch(
+      session,
+      leafNodes.map((node) => ({
+        nodeId: node.nodeId,
+        displayName: node.displayName || node.nodeId,
+      })),
       1000,
     );
   };
@@ -461,46 +634,176 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     nodeId: string,
     samplingIntervalMs: number,
   ) => {
-    await subscribeAndRegisterTag(session, nodeId, nodeId, samplingIntervalMs);
+    return registerMonitoredBatch(
+      session,
+      [{ nodeId, displayName: nodeId }],
+      samplingIntervalMs,
+    );
   };
 
   const handleReadBatch = async () => {
+    const connectedIds = new Set(sessionsRef.current.map((s) => s.sessionId));
     const grouped = new Map<string, string[]>();
-    for (const item of monitoredTags) {
+    for (const item of monitoredTagsRef.current) {
+      if (!connectedIds.has(item.sessionId)) continue;
       const list = grouped.get(item.sessionId) ?? [];
       list.push(item.nodeId);
       grouped.set(item.sessionId, list);
     }
+
+    if (grouped.size === 0) return;
 
     const results = await Promise.all(
       Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
         readTags({ sessionId, nodeIds }),
       ),
     );
-    applyTagValues(results.flat());
+    applyTagValues(results.flat(), { allowPaused: true });
   };
 
-  const handleUnsubscribeNode = async (item: MonitoredTagItem) => {
-    await unsubscribeTags({
-      sessionId: item.sessionId,
-      nodeIds: [item.nodeId],
-    });
-    setMonitoredTags((prev) => prev.filter((t) => t.key !== item.key));
-  };
-
-  const handleUnsubscribeAll = async () => {
+  const handleStopMonitoring = async () => {
     const grouped = new Map<string, string[]>();
-    for (const item of monitoredTags) {
+    for (const item of monitoredTagsRef.current) {
+      if (item.paused) continue;
       const list = grouped.get(item.sessionId) ?? [];
       list.push(item.nodeId);
       grouped.set(item.sessionId, list);
     }
+
+    let unexpectedError: unknown = null;
+    if (grouped.size > 0) {
+      const results = await Promise.allSettled(
+        Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
+          unsubscribeTags({ sessionId, nodeIds }),
+        ),
+      );
+      const firstUnexpected = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected' && !isSessionNotFoundError(result.reason),
+      );
+      if (firstUnexpected) {
+        unexpectedError = firstUnexpected.reason;
+      }
+    }
+
+    setMonitoringRunning(false);
+    setMonitoredTags((prev) =>
+      prev.map((item) => (item.paused ? item : { ...item, paused: true })),
+    );
+
+    if (unexpectedError !== null) {
+      throw unexpectedError;
+    }
+  };
+
+  const handleStartMonitoring = async () => {
+    const connectedIds = new Set(sessionsRef.current.map((s) => s.sessionId));
+    const grouped = new Map<
+      string,
+      { nodeIds: string[]; samplingIntervalMs: number }
+    >();
+
+    for (const item of monitoredTagsRef.current) {
+      if (!connectedIds.has(item.sessionId)) continue;
+      const entry = grouped.get(item.sessionId) ?? {
+        nodeIds: [],
+        samplingIntervalMs: item.samplingIntervalMs,
+      };
+      entry.nodeIds.push(item.nodeId);
+      grouped.set(item.sessionId, entry);
+    }
+
+    if (grouped.size === 0) {
+      return;
+    }
+
     await Promise.all(
-      Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
-        unsubscribeTags({ sessionId, nodeIds }),
+      Array.from(grouped.entries()).map(([sessionId, group]) =>
+        subscribeTags({
+          sessionId,
+          nodeIds: group.nodeIds,
+          samplingIntervalMs: group.samplingIntervalMs,
+        }),
       ),
     );
+
+    setMonitoringRunning(true);
+    setMonitoredTags((prev) =>
+      prev
+        .filter((item) => connectedIds.has(item.sessionId))
+        .map((item) => ({ ...item, paused: false })),
+    );
+
+    try {
+      const results = await Promise.all(
+        Array.from(grouped.entries()).map(([sessionId, group]) =>
+          readTags({ sessionId, nodeIds: group.nodeIds }),
+        ),
+      );
+      applyTagValues(results.flat(), { allowPaused: true });
+    } catch {
+      // SignalR will deliver subsequent updates
+    }
+  };
+
+  const handleUnsubscribeNode = async (item: MonitoredTagItem) => {
+    let unexpectedError: unknown = null;
+    if (monitoringRunningRef.current && !item.paused) {
+      const [result] = await Promise.allSettled([
+        unsubscribeTags({
+          sessionId: item.sessionId,
+          nodeIds: [item.nodeId],
+        }),
+      ]);
+      if (
+        result.status === 'rejected' &&
+        !isSessionNotFoundError(result.reason)
+      ) {
+        unexpectedError = result.reason;
+      }
+    }
+    setMonitoredTags((prev) => {
+      const next = prev.filter((t) => t.key !== item.key);
+      if (next.length === 0) {
+        setMonitoringRunning(false);
+      }
+      return next;
+    });
+    if (unexpectedError !== null) {
+      throw unexpectedError;
+    }
+  };
+
+  const handleUnsubscribeAll = async () => {
+    const grouped = new Map<string, string[]>();
+    if (monitoringRunningRef.current) {
+      for (const item of monitoredTagsRef.current) {
+        if (item.paused) continue;
+        const list = grouped.get(item.sessionId) ?? [];
+        list.push(item.nodeId);
+        grouped.set(item.sessionId, list);
+      }
+    }
+    let unexpectedError: unknown = null;
+    if (grouped.size > 0) {
+      const results = await Promise.allSettled(
+        Array.from(grouped.entries()).map(([sessionId, nodeIds]) =>
+          unsubscribeTags({ sessionId, nodeIds }),
+        ),
+      );
+      const firstUnexpected = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected' && !isSessionNotFoundError(result.reason),
+      );
+      if (firstUnexpected) {
+        unexpectedError = firstUnexpected.reason;
+      }
+    }
+    setMonitoringRunning(false);
     setMonitoredTags([]);
+    if (unexpectedError !== null) {
+      throw unexpectedError;
+    }
   };
 
   const handleSubscribeAlarms = async (
@@ -593,6 +896,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
             <ScannerView
               systemInfo={systemInfo}
               onRequestConnect={handleRequestConnect}
+              onScanCompleted={handleScanCompleted}
             />
           )}
 
@@ -605,8 +909,11 @@ export function App({ initialSection = 'scanner' }: AppProps) {
               onDisconnectSession={handleDisconnectSession}
               onOpenConnectModal={() => handleRequestConnect(null, null)}
               onMonitorNode={handleMonitorNode}
+              onMonitorNodesBatch={handleMonitorNodesBatch}
               onSubscribeAlarmArea={handleSubscribeAlarmAreaFromExplorer}
-              onRecordTagValues={applyTagValues}
+              onRecordTagValues={(values) =>
+                applyTagValues(values, { allowPaused: true })
+              }
               onNavigateToMonitoring={() => setActiveSection('monitoring')}
             />
           )}
@@ -615,7 +922,10 @@ export function App({ initialSection = 'scanner' }: AppProps) {
             <MonitoringView
               sessions={sessions}
               monitoredTags={monitoredTags}
+              isRunning={monitoringRunning}
               realtimeStatus={realtimeStatus}
+              onStartMonitoring={handleStartMonitoring}
+              onStopMonitoring={handleStopMonitoring}
               onReadBatch={handleReadBatch}
               onSubscribeManualNode={handleSubscribeManualNode}
               onUnsubscribeNode={handleUnsubscribeNode}

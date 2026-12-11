@@ -149,6 +149,24 @@ internal sealed class RegFreeComActivator : IDisposable
             }
         }
 
+        if (selectedDetectedRequired == 0)
+        {
+            var comCandidates = candidates.Where(c => !string.Equals(c, baseDir, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var manifestDir = comCandidates.FirstOrDefault(c => File.Exists(Path.Combine(c, "opc-regfree.manifest")));
+            if (!string.IsNullOrWhiteSpace(manifestDir))
+            {
+                selectedDirectory = manifestDir;
+            }
+            else
+            {
+                var existingComDir = comCandidates.FirstOrDefault(Directory.Exists);
+                if (!string.IsNullOrWhiteSpace(existingComDir))
+                {
+                    selectedDirectory = existingComDir;
+                }
+            }
+        }
+
         var dirExists = Directory.Exists(selectedDirectory);
         var detectedDlls = dirExists
             ? Directory.EnumerateFiles(selectedDirectory, "*.dll", SearchOption.TopDirectoryOnly)
@@ -319,11 +337,24 @@ internal sealed class RegFreeComActivator : IDisposable
 
         try
         {
-            var bundledPath = Path.Combine(AppContext.BaseDirectory, "com", "opc-regfree.manifest");
-            if (File.Exists(bundledPath))
+            var baseDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
+            var parentDir = Directory.GetParent(baseDir)?.FullName;
+            var bundledCandidates = new List<string>
             {
-                File.Copy(bundledPath, manifestPath, overwrite: false);
-                return manifestPath;
+                Path.Combine(baseDir, "com", "opc-regfree.manifest")
+            };
+            if (!string.IsNullOrWhiteSpace(parentDir))
+            {
+                bundledCandidates.Add(Path.Combine(parentDir, "com", "opc-regfree.manifest"));
+            }
+
+            foreach (var bundledPath in bundledCandidates)
+            {
+                if (File.Exists(bundledPath))
+                {
+                    File.Copy(bundledPath, manifestPath, overwrite: false);
+                    return manifestPath;
+                }
             }
 
             File.WriteAllText(manifestPath, DefaultRegFreeManifestXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));

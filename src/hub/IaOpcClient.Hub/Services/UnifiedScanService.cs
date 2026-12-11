@@ -1,13 +1,11 @@
 using System.Diagnostics;
-using System.Net;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using IaOpcClient.Shared.Contracts;
 using IaOpcClient.Shared.Ipc;
 
 namespace IaOpcClient.Hub.Services;
 
-public sealed partial class UnifiedScanService(
+public sealed class UnifiedScanService(
     OpcUaEngine opcUaEngine,
     IWorkerClassicHost workerClassicHost)
 {
@@ -20,7 +18,9 @@ public sealed partial class UnifiedScanService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var host = ValidateAndNormalizeHost(request.Host);
+        var parsedTarget = TargetHostParser.Parse(request.Host);
+        var host = parsedTarget.CleanHost;
+        var effectiveUaPorts = TargetHostParser.MergeExplicitPort(parsedTarget.ExplicitPort, request.UaPorts);
         var requestedProtocols = request.Protocols is { Count: > 0 }
             ? request.Protocols.Distinct().ToArray()
             : IpScanRequest.DefaultProtocols.ToArray();
@@ -38,7 +38,12 @@ public sealed partial class UnifiedScanService(
 
         if (scanUa)
         {
-            uaTask = opcUaEngine.ScanAsync(host, request.UaPorts, request.TimeoutMs, cancellationToken);
+            uaTask = opcUaEngine.ScanAsync(
+                host,
+                effectiveUaPorts,
+                request.TimeoutMs,
+                parsedTarget.ExplicitEndpointUrl,
+                cancellationToken);
         }
 
         if (classicProtocols.Length > 0)
@@ -75,40 +80,8 @@ public sealed partial class UnifiedScanService(
         };
     }
 
-    public static string ValidateAndNormalizeHost(string? rawHost)
-    {
-        if (string.IsNullOrWhiteSpace(rawHost))
-        {
-            throw new OpcOperationException(
-                "invalid_host",
-                "Informe um endereço IP ou hostname alvo válido.",
-                StatusCodes.Status400BadRequest);
-        }
-
-        var trimmed = rawHost.Trim();
-        if (trimmed.Length > 253)
-        {
-            throw new OpcOperationException(
-                "invalid_host",
-                "Hostname excede o tamanho máximo permitido (253 caracteres).",
-                StatusCodes.Status400BadRequest);
-        }
-
-        if (IPAddress.TryParse(trimmed, out _))
-        {
-            return trimmed;
-        }
-
-        if (SafeHostnameRegex().IsMatch(trimmed))
-        {
-            return trimmed;
-        }
-
-        throw new OpcOperationException(
-            "invalid_host",
-            $"Host/IP inválido: '{trimmed}'. Informe um IPv4, IPv6 ou hostname válido.",
-            StatusCodes.Status400BadRequest);
-    }
+    public static string ValidateAndNormalizeHost(string? rawHost) =>
+        TargetHostParser.Parse(rawHost).CleanHost;
 
     private async Task<(IReadOnlyList<DiscoveredServerDto> Servers, IReadOnlyList<ProtocolScanResult> Results)> ScanClassicAsync(
         IpScanRequest request,
@@ -268,7 +241,4 @@ public sealed partial class UnifiedScanService(
 
         return $"{primary} ({secondary})";
     }
-
-    [GeneratedRegex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$", RegexOptions.CultureInvariant)]
-    private static partial Regex SafeHostnameRegex();
 }

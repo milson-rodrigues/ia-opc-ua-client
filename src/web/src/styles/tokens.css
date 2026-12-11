@@ -36,8 +36,8 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
   /* Layout dimensions */
-  --topbar-height: 56px;
-  --sidebar-width: 248px;
+  --topbar-height: 52px;
+  --sidebar-width: 224px;
 }
 
 /* Dark theme (Default — Control Room Graphite Slate) */

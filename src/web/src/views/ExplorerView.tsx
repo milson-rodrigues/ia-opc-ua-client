@@ -6,11 +6,17 @@ import {
   Box,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   Eye,
+  FileJson,
   Folder,
+  FolderPlus,
   FolderTree,
   Layers,
+  ListPlus,
   Loader2,
+  MoreVertical,
   Plus,
   RefreshCw,
   Search,
@@ -23,18 +29,35 @@ import {
   HubApiError,
   readTags,
 } from '../api/hubClient';
+import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import type {
   BrowseNode,
   BrowseNodeClass,
   ServerSession,
   TagValue,
 } from '../types/hub';
+import {
+  buildTreeCsvExport,
+  buildTreeJsonExport,
+  triggerTextDownload,
+} from '../utils/exportData';
 import { formatUtcTimestamp } from '../utils/formatters';
 import {
   getQualityMeta,
   getSessionStateBadge,
   PROTOCOL_META,
 } from '../utils/protocolMeta';
+import {
+  browseAllDirectChildren,
+  collectRecursiveMonitorableTags,
+  collectRecursiveTreeNodes,
+  isContainerNode,
+  isMonitorableTagNode,
+  MAX_EXPORT_DEPTH,
+  MAX_EXPORT_NODES,
+  MAX_RECURSIVE_MONITOR_DEPTH,
+  MAX_RECURSIVE_MONITOR_TAGS,
+} from '../utils/treeTraversal';
 
 interface ExplorerViewProps {
   sessions: ServerSession[];
@@ -43,7 +66,14 @@ interface ExplorerViewProps {
   onRefreshSessions: () => Promise<void>;
   onDisconnectSession: (sessionId: string) => Promise<void>;
   onOpenConnectModal: () => void;
-  onMonitorNode: (session: ServerSession, node: BrowseNode) => Promise<void>;
+  onMonitorNode: (
+    session: ServerSession,
+    node: BrowseNode,
+  ) => Promise<{ addedCount: number; totalCount: number; isRunning: boolean }>;
+  onMonitorNodesBatch: (
+    session: ServerSession,
+    nodes: BrowseNode[],
+  ) => Promise<{ addedCount: number; totalCount: number; isRunning: boolean }>;
   onSubscribeAlarmArea: (session: ServerSession, area: string) => Promise<void>;
   onRecordTagValues: (values: TagValue[]) => void;
   onNavigateToMonitoring: () => void;
@@ -55,6 +85,27 @@ interface TreeBranchState {
   loading: boolean;
   error: string | null;
 }
+
+interface ActionFeedback {
+  type: 'ok' | 'warn' | 'danger';
+  message: string;
+  showMonitoringLink?: boolean;
+}
+
+type ActiveContextMenu =
+  | {
+      kind: 'node';
+      x: number;
+      y: number;
+      session: ServerSession;
+      node: BrowseNode;
+    }
+  | {
+      kind: 'server';
+      x: number;
+      y: number;
+      session: ServerSession;
+    };
 
 const ROOT_KEY = '__ROOT__';
 
@@ -74,6 +125,15 @@ function getNodeIcon(nodeClass: BrowseNodeClass) {
   }
 }
 
+function sanitizeFileSegment(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return cleaned.slice(0, 48) || 'opc-tree';
+}
+
 export function ExplorerView({
   sessions,
   selectedSessionId,
@@ -82,6 +142,7 @@ export function ExplorerView({
   onDisconnectSession,
   onOpenConnectModal,
   onMonitorNode,
+  onMonitorNodesBatch,
   onSubscribeAlarmArea,
   onRecordTagValues,
   onNavigateToMonitoring,
@@ -97,12 +158,16 @@ export function ExplorerView({
 
   const [readingNode, setReadingNode] = useState(false);
   const [subscribingNode, setSubscribingNode] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
   const [lastReadValue, setLastReadValue] = useState<TagValue | null>(null);
-  const [actionFeedback, setActionFeedback] = useState<{
-    type: 'ok' | 'danger';
-    message: string;
-    showMonitoringLink?: boolean;
-  } | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<ActionFeedback | null>(
+    null,
+  );
+  const [globalFeedback, setGlobalFeedback] = useState<ActionFeedback | null>(
+    null,
+  );
+  const [contextMenu, setContextMenu] = useState<ActiveContextMenu | null>(null);
+  const handleCloseContextMenu = useCallback(() => setContextMenu(null), []);
 
   const selectedSession = useMemo(
     () => sessions.find((s) => s.sessionId === selectedSessionId) ?? null,
@@ -185,6 +250,7 @@ export function ExplorerView({
     setLastReadValue(null);
     setActionFeedback(null);
     setFilterText('');
+    setContextMenu(null);
 
     if (selectedSessionId) {
       void loadBranch(selectedSessionId, null);
@@ -236,14 +302,28 @@ export function ExplorerView({
     }
   };
 
-  const handleReadNow = async () => {
-    if (!selectedSession || !selectedNode) return;
+  const handleReloadServerTree = (session: ServerSession) => {
+    setGlobalFeedback(null);
+    if (session.sessionId !== selectedSessionId) {
+      onSelectSession(session.sessionId);
+      return;
+    }
+    setBranches({});
+    setExpandedKeys({});
+    setSelectedNode(null);
+    setLastReadValue(null);
+    setActionFeedback(null);
+    void loadBranch(session.sessionId, null);
+  };
+
+  const handleReadNodeNow = async (session: ServerSession, node: BrowseNode) => {
+    setSelectedNode(node);
     setReadingNode(true);
     setActionFeedback(null);
     try {
       const values = await readTags({
-        sessionId: selectedSession.sessionId,
-        nodeIds: [selectedNode.nodeId],
+        sessionId: session.sessionId,
+        nodeIds: [node.nodeId],
       });
       if (values.length > 0) {
         setLastReadValue(values[0]);
@@ -271,15 +351,29 @@ export function ExplorerView({
     }
   };
 
-  const handleMonitorClick = async () => {
-    if (!selectedSession || !selectedNode) return;
+  const handleMonitorSingleNode = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ) => {
+    setSelectedNode(node);
+    if (!isMonitorableTagNode(node)) {
+      setActionFeedback({
+        type: 'warn',
+        message: isContainerNode(node)
+          ? 'Pastas não podem ser adicionadas como tag individual. Use "Monitorar filhos diretos" ou "Monitorar pasta recursivamente".'
+          : `Nós do tipo "${node.nodeClass}" sem valor de leitura não podem ser monitorados como tag.`,
+      });
+      return;
+    }
     setSubscribingNode(true);
     setActionFeedback(null);
     try {
-      await onMonitorNode(selectedSession, selectedNode);
+      const { isRunning } = await onMonitorNode(session, node);
       setActionFeedback({
         type: 'ok',
-        message: `Tag "${selectedNode.displayName || selectedNode.nodeId}" adicionada ao monitoramento em tempo real.`,
+        message: isRunning
+          ? `Tag "${node.displayName || node.nodeId}" adicionada ao Monitoramento (Lendo em tempo real).`
+          : `Tag "${node.displayName || node.nodeId}" adicionada ao Monitoramento (Parado — clique em Iniciar para ler).`,
         showMonitoringLink: true,
       });
     } catch (error) {
@@ -288,22 +382,320 @@ export function ExplorerView({
         message:
           error instanceof HubApiError
             ? error.detail ?? error.message
-            : 'Falha ao assinar monitoramento da tag.',
+            : 'Falha ao adicionar tag ao monitoramento.',
       });
     } finally {
       setSubscribingNode(false);
     }
   };
 
-  const handleSubscribeAeClick = async () => {
-    if (!selectedSession || !selectedNode) return;
+  const getOrLoadDirectChildren = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ): Promise<BrowseNode[]> => {
+    const cached = branches[node.nodeId];
+    if (
+      session.sessionId === selectedSessionId &&
+      cached &&
+      !cached.loading &&
+      !cached.error &&
+      cached.continuationPoint === null
+    ) {
+      return cached.nodes;
+    }
+
+    const children = await browseAllDirectChildren(
+      browseNodes,
+      session.sessionId,
+      node.nodeId,
+    );
+
+    if (session.sessionId === selectedSessionId) {
+      setBranches((prev) => ({
+        ...prev,
+        [node.nodeId]: {
+          nodes: children,
+          continuationPoint: null,
+          loading: false,
+          error: null,
+        },
+      }));
+    }
+
+    return children;
+  };
+
+  const handleMonitorDirectChildren = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ) => {
+    setSelectedNode(node);
+    setSubscribingNode(true);
+    setBulkProgress(`Buscando filhos diretos de "${node.displayName || node.nodeId}"…`);
+    setActionFeedback(null);
+    try {
+      const children = await getOrLoadDirectChildren(session, node);
+      const tagChildren = children.filter(isMonitorableTagNode);
+
+      if (tagChildren.length === 0) {
+        setActionFeedback({
+          type: 'warn',
+          message: `Nenhuma tag direta encontrada em "${node.displayName || node.nodeId}". Use "Monitorar pasta recursivamente" se as tags estiverem em subpastas.`,
+        });
+        return;
+      }
+
+      const { addedCount, totalCount, isRunning } = await onMonitorNodesBatch(
+        session,
+        tagChildren,
+      );
+      const suffix =
+        addedCount < totalCount
+          ? ` (${totalCount - addedCount} já na lista)`
+          : '';
+      const modeHint = isRunning
+        ? 'Lendo em tempo real'
+        : 'Parado — clique em Iniciar para ler';
+      setActionFeedback({
+        type: 'ok',
+        message: `${addedCount} tag(s) direta(s) adicionada(s) ao Monitoramento (${modeHint})${suffix}.`,
+        showMonitoringLink: true,
+      });
+    } catch (error) {
+      setActionFeedback({
+        type: 'danger',
+        message:
+          error instanceof HubApiError
+            ? error.detail ?? error.message
+            : 'Falha ao monitorar filhos diretos da pasta.',
+      });
+    } finally {
+      setSubscribingNode(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleMonitorRecursive = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ) => {
+    setSelectedNode(node);
+    setSubscribingNode(true);
+    setBulkProgress(`Percorrendo subpastas de "${node.displayName || node.nodeId}"…`);
+    setActionFeedback(null);
+    try {
+      const result = await collectRecursiveMonitorableTags({
+        fetcher: browseNodes,
+        sessionId: session.sessionId,
+        rootNode: node,
+        maxTags: MAX_RECURSIVE_MONITOR_TAGS,
+        maxDepth: MAX_RECURSIVE_MONITOR_DEPTH,
+        onProgress: ({ visitedFolders, foundTags }) => {
+          setBulkProgress(
+            `Percorrendo subpastas… (${visitedFolders} pasta(s) · ${foundTags} tag(s))`,
+          );
+        },
+      });
+
+      if (result.tags.length === 0) {
+        setActionFeedback({
+          type: 'warn',
+          message: `Nenhuma tag monitorável encontrada em "${node.displayName || node.nodeId}" ou suas subpastas.`,
+        });
+        return;
+      }
+
+      const { addedCount, totalCount, isRunning } = await onMonitorNodesBatch(
+        session,
+        result.tags,
+      );
+
+      const truncationNote = result.truncated
+        ? ` Aviso: varredura limitada ao máximo seguro (${MAX_RECURSIVE_MONITOR_TAGS} tags / profundidade ${MAX_RECURSIVE_MONITOR_DEPTH}).`
+        : '';
+      const modeHint = isRunning
+        ? 'Lendo em tempo real'
+        : 'Parado — clique em Iniciar para ler';
+      setActionFeedback({
+        type: result.truncated ? 'warn' : 'ok',
+        message: `${addedCount} tag(s) adicionada(s) ao Monitoramento (${modeHint}) — ${totalCount} encontrada(s) em ${result.visitedFolders} pasta(s).${truncationNote}`,
+        showMonitoringLink: true,
+      });
+    } catch (error) {
+      setActionFeedback({
+        type: 'danger',
+        message:
+          error instanceof HubApiError
+            ? error.detail ?? error.message
+            : 'Falha ao monitorar pasta recursivamente.',
+      });
+    } finally {
+      setSubscribingNode(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleReadDirectChildren = async (
+    session: ServerSession,
+    node: BrowseNode,
+  ) => {
+    setSelectedNode(node);
+    setReadingNode(true);
+    setBulkProgress(`Lendo filhos diretos de "${node.displayName || node.nodeId}"…`);
+    setActionFeedback(null);
+    try {
+      const children = await getOrLoadDirectChildren(session, node);
+      const tagChildren = children.filter(isMonitorableTagNode);
+
+      if (tagChildren.length === 0) {
+        setActionFeedback({
+          type: 'warn',
+          message: `Nenhuma tag direta encontrada em "${node.displayName || node.nodeId}" para leitura.`,
+        });
+        return;
+      }
+
+      const values = await readTags({
+        sessionId: session.sessionId,
+        nodeIds: tagChildren.map((t) => t.nodeId),
+      });
+
+      if (values.length > 0) {
+        setLastReadValue(values[0]);
+        onRecordTagValues(values);
+        const goodCount = values.filter((v) => v.quality === 'good').length;
+        setActionFeedback({
+          type: 'ok',
+          message: `Leitura em lote concluída: ${values.length} tag(s) lida(s) (${goodCount} Good).`,
+        });
+      } else {
+        setActionFeedback({
+          type: 'warn',
+          message: 'O servidor não retornou valores para as tags filhas.',
+        });
+      }
+    } catch (error) {
+      setActionFeedback({
+        type: 'danger',
+        message:
+          error instanceof HubApiError
+            ? error.detail ?? error.message
+            : 'Falha ao ler filhos diretos da pasta.',
+      });
+    } finally {
+      setReadingNode(false);
+      setBulkProgress(null);
+    }
+  };
+
+  const handleExportTree = async (
+    session: ServerSession,
+    rootNode: BrowseNode | null,
+    format: 'csv' | 'json',
+    targetBanner: 'node' | 'global',
+  ) => {
+    const serverName = session.displayName || session.endpointOrProgId;
+    const scopeLabel = rootNode
+      ? rootNode.displayName || rootNode.nodeId
+      : serverName;
+
+    setBulkProgress(`Exportando nós de "${scopeLabel}" (${format.toUpperCase()})…`);
+    if (targetBanner === 'node') {
+      setActionFeedback(null);
+    } else {
+      setGlobalFeedback(null);
+    }
+
+    try {
+      const result = await collectRecursiveTreeNodes({
+        fetcher: browseNodes,
+        sessionId: session.sessionId,
+        rootNode,
+        maxNodes: MAX_EXPORT_NODES,
+        maxDepth: MAX_EXPORT_DEPTH,
+        onProgress: ({ visitedFolders, collectedNodes }) => {
+          setBulkProgress(
+            `Exportando "${scopeLabel}"… (${visitedFolders} pasta(s) · ${collectedNodes} nó(s))`,
+          );
+        },
+      });
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const baseName = `ia-opc-tree-${sanitizeFileSegment(scopeLabel)}-${stamp}`;
+
+      if (format === 'csv') {
+        const csv = buildTreeCsvExport(session.protocol, serverName, result.nodes);
+        triggerTextDownload(csv, `${baseName}.csv`, 'text/csv;charset=utf-8');
+      } else {
+        const json = buildTreeJsonExport({
+          protocol: session.protocol,
+          serverName,
+          rootNodeId: rootNode?.nodeId ?? null,
+          truncated: result.truncated,
+          nodes: result.nodes,
+        });
+        triggerTextDownload(
+          json,
+          `${baseName}.json`,
+          'application/json;charset=utf-8',
+        );
+      }
+
+      const truncationNote = result.truncated
+        ? ` Aviso: exportação truncada no limite seguro (${MAX_EXPORT_NODES} nós / profundidade ${MAX_EXPORT_DEPTH}).`
+        : '';
+
+      const feedback: ActionFeedback = {
+        type: result.truncated ? 'warn' : 'ok',
+        message: `Exportação ${format.toUpperCase()} concluída (${result.nodes.length} nó(s)).${truncationNote}`,
+      };
+      if (targetBanner === 'node') {
+        setActionFeedback(feedback);
+      } else {
+        setGlobalFeedback(feedback);
+      }
+    } catch (error) {
+      const feedback: ActionFeedback = {
+        type: 'danger',
+        message:
+          error instanceof HubApiError
+            ? error.detail ?? error.message
+            : `Falha ao exportar árvore (${format.toUpperCase()}).`,
+      };
+      if (targetBanner === 'node') {
+        setActionFeedback(feedback);
+      } else {
+        setGlobalFeedback(feedback);
+      }
+    } finally {
+      setBulkProgress(null);
+    }
+  };
+
+  const handleCopyNodeId = async (node: BrowseNode) => {
+    setSelectedNode(node);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(node.nodeId);
+      }
+      setActionFeedback({
+        type: 'ok',
+        message: `NodeId "${node.nodeId}" copiado para a área de transferência.`,
+      });
+    } catch {
+      setActionFeedback({
+        type: 'warn',
+        message: `Não foi possível copiar automaticamente. NodeId: ${node.nodeId}`,
+      });
+    }
+  };
+
+  const handleSubscribeAe = async (session: ServerSession, node: BrowseNode) => {
+    setSelectedNode(node);
     setSubscribingNode(true);
     setActionFeedback(null);
     try {
-      await onSubscribeAlarmArea(
-        selectedSession,
-        selectedNode.nodeId || selectedNode.displayName,
-      );
+      await onSubscribeAlarmArea(session, node.nodeId || node.displayName);
     } catch (error) {
       setActionFeedback({
         type: 'danger',
@@ -316,6 +708,192 @@ export function ExplorerView({
       setSubscribingNode(false);
     }
   };
+
+  const busyBulk = Boolean(bulkProgress);
+
+  const contextMenuItems = useMemo<ContextMenuItem[]>(() => {
+    if (!contextMenu) return [];
+
+    if (contextMenu.kind === 'server') {
+      const { session } = contextMenu;
+      return [
+        {
+          id: 'server-export-csv',
+          label: 'Exportar árvore do servidor (CSV)',
+          icon: Download,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, null, 'csv', 'global'),
+        },
+        {
+          id: 'server-export-json',
+          label: 'Exportar árvore do servidor (JSON)',
+          icon: FileJson,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, null, 'json', 'global'),
+        },
+        {
+          id: 'server-reload',
+          label: 'Recarregar árvore',
+          icon: RefreshCw,
+          dividerBefore: true,
+          onSelect: () => handleReloadServerTree(session),
+        },
+        {
+          id: 'server-disconnect',
+          label: 'Desconectar servidor',
+          icon: Unplug,
+          danger: true,
+          dividerBefore: true,
+          disabled: disconnectingId === session.sessionId,
+          onSelect: () => void handleDisconnectClick(session.sessionId),
+        },
+      ];
+    }
+
+    const { session, node } = contextMenu;
+
+    if (session.protocol === 'opcAe') {
+      return [
+        {
+          id: 'ae-subscribe',
+          label: 'Assinar área A&E',
+          icon: BellRing,
+          disabled: subscribingNode || busyBulk,
+          onSelect: () => void handleSubscribeAe(session, node),
+        },
+        {
+          id: 'ae-export-csv',
+          label: 'Exportar áreas/fontes (CSV)',
+          icon: Download,
+          dividerBefore: true,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, node, 'csv', 'node'),
+        },
+        {
+          id: 'ae-export-json',
+          label: 'Exportar áreas/fontes (JSON)',
+          icon: FileJson,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, node, 'json', 'node'),
+        },
+        {
+          id: 'node-copy-id',
+          label: 'Copiar NodeId / ItemId',
+          icon: Copy,
+          dividerBefore: true,
+          onSelect: () => void handleCopyNodeId(node),
+        },
+      ];
+    }
+
+    const container = isContainerNode(node);
+    const monitorableTag = isMonitorableTagNode(node);
+
+    if (container) {
+      const items: ContextMenuItem[] = [];
+      if (monitorableTag) {
+        items.push(
+          {
+            id: 'node-monitor-single',
+            label: 'Monitorar em tempo real',
+            icon: Activity,
+            disabled: subscribingNode || readingNode || busyBulk,
+            onSelect: () => void handleMonitorSingleNode(session, node),
+          },
+          {
+            id: 'node-read-single',
+            label: 'Ler valor agora',
+            icon: Eye,
+            disabled: readingNode || subscribingNode || busyBulk,
+            onSelect: () => void handleReadNodeNow(session, node),
+          },
+        );
+      }
+
+      items.push(
+        {
+          id: 'folder-monitor-direct',
+          label: 'Monitorar filhos diretos (tags)',
+          icon: ListPlus,
+          dividerBefore: monitorableTag,
+          disabled: subscribingNode || readingNode || busyBulk,
+          onSelect: () => void handleMonitorDirectChildren(session, node),
+        },
+        {
+          id: 'folder-monitor-recursive',
+          label: 'Monitorar pasta recursivamente (todos os filhos)',
+          icon: FolderPlus,
+          disabled: subscribingNode || readingNode || busyBulk,
+          onSelect: () => void handleMonitorRecursive(session, node),
+        },
+        {
+          id: 'folder-read-direct',
+          label: 'Ler filhos agora',
+          icon: Eye,
+          disabled: readingNode || subscribingNode || busyBulk,
+          onSelect: () => void handleReadDirectChildren(session, node),
+        },
+        {
+          id: 'folder-export-csv',
+          label: 'Exportar nó e filhos (CSV)',
+          icon: Download,
+          dividerBefore: true,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, node, 'csv', 'node'),
+        },
+        {
+          id: 'folder-export-json',
+          label: 'Exportar nó e filhos (JSON)',
+          icon: FileJson,
+          disabled: busyBulk,
+          onSelect: () => void handleExportTree(session, node, 'json', 'node'),
+        },
+        {
+          id: 'node-copy-id',
+          label: 'Copiar NodeId / ItemId',
+          icon: Copy,
+          dividerBefore: true,
+          onSelect: () => void handleCopyNodeId(node),
+        },
+      );
+      return items;
+    }
+
+    if (!isMonitorableTagNode(node)) {
+      return [
+        {
+          id: 'leaf-copy-id',
+          label: 'Copiar NodeId / ItemId',
+          icon: Copy,
+          onSelect: () => void handleCopyNodeId(node),
+        },
+      ];
+    }
+
+    return [
+      {
+        id: 'leaf-monitor',
+        label: 'Monitorar em tempo real',
+        icon: Activity,
+        disabled: subscribingNode || readingNode || busyBulk,
+        onSelect: () => void handleMonitorSingleNode(session, node),
+      },
+      {
+        id: 'leaf-read',
+        label: 'Ler valor agora',
+        icon: Eye,
+        disabled: readingNode || subscribingNode || busyBulk,
+        onSelect: () => void handleReadNodeNow(session, node),
+      },
+      {
+        id: 'leaf-copy-id',
+        label: 'Copiar NodeId / ItemId',
+        icon: Copy,
+        dividerBefore: true,
+        onSelect: () => void handleCopyNodeId(node),
+      },
+    ];
+  }, [contextMenu, busyBulk, disconnectingId, subscribingNode, readingNode]);
 
   const normalizedFilter = filterText.trim().toLowerCase();
 
@@ -344,6 +922,18 @@ export function ExplorerView({
               <div
                 className={`tree-row ${isSelected ? 'tree-row--selected' : ''}`}
                 style={{ paddingLeft: `${depth * 18 + 4}px` }}
+                onContextMenu={(event) => {
+                  if (!selectedSession) return;
+                  event.preventDefault();
+                  setSelectedNode(node);
+                  setContextMenu({
+                    kind: 'node',
+                    x: event.clientX,
+                    y: event.clientY,
+                    session: selectedSession,
+                    node,
+                  });
+                }}
               >
                 {node.hasChildren ? (
                   <button
@@ -393,7 +983,10 @@ export function ExplorerView({
               {isExpanded && childBranch?.error && (
                 <div
                   className="field-error"
-                  style={{ paddingLeft: `${(depth + 1) * 18 + 12}px`, margin: '4px 0' }}
+                  style={{
+                    paddingLeft: `${(depth + 1) * 18 + 12}px`,
+                    margin: '4px 0',
+                  }}
                   role="alert"
                 >
                   <AlertCircle size={13} aria-hidden="true" />
@@ -447,19 +1040,29 @@ export function ExplorerView({
   const qualityMeta = lastReadValue
     ? getQualityMeta(lastReadValue.quality)
     : null;
+  const selectedIsContainer = selectedNode ? isContainerNode(selectedNode) : false;
+  const selectedIsMonitorable = selectedNode
+    ? isMonitorableTagNode(selectedNode)
+    : false;
+
+  const getBannerClass = (type: ActionFeedback['type']) => {
+    switch (type) {
+      case 'danger':
+        return 'notice-banner notice-banner--danger';
+      case 'warn':
+        return 'notice-banner notice-banner--warn';
+      case 'ok':
+      default:
+        return 'notice-banner notice-banner--info';
+    }
+  };
 
   return (
     <section aria-labelledby="explorer-heading">
       <div className="view-header">
-        <div>
-          <h1 id="explorer-heading" className="view-title">
-            Servidores &amp; Explorer
-          </h1>
-          <p className="view-subtitle">
-            Navegação mestre-detalhe de servidores conectados (OPC UA, DA e A&amp;E),
-            árvore sob demanda de nós/tags/áreas e leitura direta de atributos.
-          </p>
-        </div>
+        <h1 id="explorer-heading" className="view-title">
+          Servidores &amp; Explorer
+        </h1>
         <div className="view-actions">
           <button
             type="button"
@@ -492,6 +1095,22 @@ export function ExplorerView({
         </div>
       )}
 
+      {bulkProgress && (
+        <div className="notice-banner notice-banner--info" role="status" aria-live="polite">
+          <Loader2 size={16} className="spin" style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+          <span>{bulkProgress}</span>
+        </div>
+      )}
+
+      {globalFeedback && (
+        <div
+          className={getBannerClass(globalFeedback.type)}
+          role={globalFeedback.type === 'danger' ? 'alert' : 'status'}
+        >
+          <span>{globalFeedback.message}</span>
+        </div>
+      )}
+
       <div className="explorer-grid">
         {/* Column 1: Connected Sessions */}
         <div className="panel">
@@ -521,6 +1140,8 @@ export function ExplorerView({
                 const stateMeta = getSessionStateBadge(session.state);
                 const isSelected = session.sessionId === selectedSessionId;
                 const isDisconnecting = disconnectingId === session.sessionId;
+                const serverDisplayName =
+                  session.displayName || session.endpointOrProgId;
 
                 return (
                   <div
@@ -529,6 +1150,15 @@ export function ExplorerView({
                     className={`session-card ${
                       isSelected ? 'session-card--selected' : ''
                     }`}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setContextMenu({
+                        kind: 'server',
+                        x: event.clientX,
+                        y: event.clientY,
+                        session,
+                      });
+                    }}
                   >
                     <button
                       type="button"
@@ -543,9 +1173,7 @@ export function ExplorerView({
                           <span>{stateMeta.label}</span>
                         </span>
                       </div>
-                      <div className="session-card-name">
-                        {session.displayName || session.endpointOrProgId}
-                      </div>
+                      <div className="session-card-name">{serverDisplayName}</div>
                       <div className="session-card-meta">
                         {session.endpointOrProgId}
                       </div>
@@ -556,21 +1184,30 @@ export function ExplorerView({
 
                     <div className="session-card-footer">
                       <span className="field-hint mono">{session.host}</span>
-                      <button
-                        type="button"
-                        className="btn btn--danger-ghost btn--sm"
-                        style={{ minHeight: 28 }}
-                        disabled={isDisconnecting}
-                        onClick={() => void handleDisconnectClick(session.sessionId)}
-                        aria-label={`Desconectar ${session.displayName || session.endpointOrProgId}`}
-                      >
-                        {isDisconnecting ? (
+                      <div className="session-card-actions">
+                        {isDisconnecting && (
                           <Loader2 size={12} className="spin" aria-hidden="true" />
-                        ) : (
-                          <Unplug size={12} aria-hidden="true" />
                         )}
-                        <span>Desconectar</span>
-                      </button>
+                        <button
+                          type="button"
+                          className="btn btn--sm session-card-more-btn"
+                          aria-label={`Ações do servidor ${serverDisplayName}`}
+                          aria-haspopup="menu"
+                          disabled={isDisconnecting}
+                          onClick={(event) => {
+                            const rect =
+                              event.currentTarget.getBoundingClientRect();
+                            setContextMenu({
+                              kind: 'server',
+                              x: rect.right,
+                              y: rect.bottom + 4,
+                              session,
+                            });
+                          }}
+                        >
+                          <MoreVertical size={13} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -745,13 +1382,156 @@ export function ExplorerView({
 
           {selectedSession && selectedNode && (
             <div className="detail-actions-stack">
-              {selectedSession.protocol !== 'opcAe' ? (
+              {selectedSession.protocol === 'opcAe' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => void handleSubscribeAe(selectedSession, selectedNode)}
+                    disabled={subscribingNode || busyBulk}
+                  >
+                    {subscribingNode ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <BellRing size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {subscribingNode ? 'Assinando área…' : 'Assinar área A&E'}
+                    </span>
+                  </button>
+
+                  <div className="detail-actions-row">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void handleExportTree(selectedSession, selectedNode, 'csv', 'node')
+                      }
+                      disabled={busyBulk}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>Exportar CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void handleExportTree(selectedSession, selectedNode, 'json', 'node')
+                      }
+                      disabled={busyBulk}
+                    >
+                      <FileJson size={13} aria-hidden="true" />
+                      <span>Exportar JSON</span>
+                    </button>
+                  </div>
+                </>
+              ) : selectedIsContainer ? (
+                <>
+                  {selectedIsMonitorable && (
+                    <div className="detail-actions-row">
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        onClick={() =>
+                          void handleReadNodeNow(selectedSession, selectedNode)
+                        }
+                        disabled={readingNode || subscribingNode || busyBulk}
+                      >
+                        <Eye size={13} aria-hidden="true" />
+                        <span>Ler agora</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        onClick={() =>
+                          void handleMonitorSingleNode(selectedSession, selectedNode)
+                        }
+                        disabled={subscribingNode || readingNode || busyBulk}
+                      >
+                        <Activity size={13} aria-hidden="true" />
+                        <span>Monitorar tag</span>
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() =>
+                      void handleMonitorDirectChildren(selectedSession, selectedNode)
+                    }
+                    disabled={subscribingNode || readingNode || busyBulk}
+                  >
+                    {subscribingNode ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <ListPlus size={14} aria-hidden="true" />
+                    )}
+                    <span>Monitorar filhos diretos (tags)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void handleMonitorRecursive(selectedSession, selectedNode)
+                    }
+                    disabled={subscribingNode || readingNode || busyBulk}
+                  >
+                    <FolderPlus size={14} aria-hidden="true" />
+                    <span>Monitorar pasta recursivamente</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      void handleReadDirectChildren(selectedSession, selectedNode)
+                    }
+                    disabled={readingNode || subscribingNode || busyBulk}
+                  >
+                    {readingNode ? (
+                      <Loader2 size={14} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Eye size={14} aria-hidden="true" />
+                    )}
+                    <span>Ler filhos agora</span>
+                  </button>
+
+                  <div className="detail-actions-row">
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void handleExportTree(selectedSession, selectedNode, 'csv', 'node')
+                      }
+                      disabled={busyBulk}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>Exportar CSV</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() =>
+                        void handleExportTree(selectedSession, selectedNode, 'json', 'node')
+                      }
+                      disabled={busyBulk}
+                    >
+                      <FileJson size={13} aria-hidden="true" />
+                      <span>Exportar JSON</span>
+                    </button>
+                  </div>
+                </>
+              ) : isMonitorableTagNode(selectedNode) ? (
                 <>
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => void handleReadNow()}
-                    disabled={readingNode || subscribingNode}
+                    onClick={() =>
+                      void handleReadNodeNow(selectedSession, selectedNode)
+                    }
+                    disabled={readingNode || subscribingNode || busyBulk}
                   >
                     {readingNode ? (
                       <Loader2 size={14} className="spin" aria-hidden="true" />
@@ -764,8 +1544,10 @@ export function ExplorerView({
                   <button
                     type="button"
                     className="btn btn--primary"
-                    onClick={() => void handleMonitorClick()}
-                    disabled={subscribingNode || readingNode}
+                    onClick={() =>
+                      void handleMonitorSingleNode(selectedSession, selectedNode)
+                    }
+                    disabled={subscribingNode || readingNode || busyBulk}
                   >
                     {subscribingNode ? (
                       <Loader2 size={14} className="spin" aria-hidden="true" />
@@ -779,31 +1561,20 @@ export function ExplorerView({
                     </span>
                   </button>
                 </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn btn--primary"
-                  onClick={() => void handleSubscribeAeClick()}
-                  disabled={subscribingNode}
-                >
-                  {subscribingNode ? (
-                    <Loader2 size={14} className="spin" aria-hidden="true" />
-                  ) : (
-                    <BellRing size={14} aria-hidden="true" />
-                  )}
-                  <span>
-                    {subscribingNode ? 'Assinando área…' : 'Assinar área A&E'}
-                  </span>
-                </button>
-              )}
+              ) : null}
+
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() => void handleCopyNodeId(selectedNode)}
+              >
+                <Copy size={13} aria-hidden="true" />
+                <span>Copiar NodeId / ItemId</span>
+              </button>
 
               {actionFeedback && (
                 <div
-                  className={`notice-banner ${
-                    actionFeedback.type === 'danger'
-                      ? 'notice-banner--danger'
-                      : 'notice-banner--info'
-                  }`}
+                  className={getBannerClass(actionFeedback.type)}
                   role={actionFeedback.type === 'danger' ? 'alert' : 'status'}
                 >
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -826,6 +1597,21 @@ export function ExplorerView({
           )}
         </div>
       </div>
+
+      <ContextMenu
+        open={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        ariaLabel={
+          contextMenu?.kind === 'server'
+            ? `Ações do servidor ${contextMenu.session.displayName || contextMenu.session.endpointOrProgId}`
+            : contextMenu?.kind === 'node'
+              ? `Ações do nó ${contextMenu.node.displayName || contextMenu.node.nodeId}`
+              : 'Menu de contexto'
+        }
+        items={contextMenuItems}
+        onClose={handleCloseContextMenu}
+      />
     </section>
   );
 }

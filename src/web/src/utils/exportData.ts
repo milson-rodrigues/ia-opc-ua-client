@@ -1,5 +1,6 @@
-import type { AlarmEvent, MonitoredTagItem } from '../types/hub';
+import type { AlarmEvent, MonitoredTagItem, ProtocolKey } from '../types/hub';
 import { formatLocalIsoOffset } from './formatters';
+import type { ExportedTreeNode } from './treeTraversal';
 
 const UTF8_BOM = '\uFEFF';
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
@@ -95,6 +96,58 @@ export function buildMonitoringExport(
   return buildDelimitedDocument(headers, rows, delimiter);
 }
 
+/**
+ * Builds a sanitized TSV string (no BOM) ready to paste directly into Excel or Notepad.
+ * Columns: Protocolo\tServidor\tNodeId\tValor\tQualidade\tTimestamp\tTipo
+ */
+export function buildMonitoringClipboardTsv(
+  items: MonitoredTagItem[],
+  timestampMode: 'utc' | 'local',
+): string {
+  const headers = [
+    'Protocolo',
+    'Servidor',
+    'NodeId',
+    'Valor',
+    'Qualidade',
+    'Timestamp',
+    'Tipo',
+  ];
+
+  const formatProto = (proto: ProtocolKey) => {
+    switch (proto) {
+      case 'opcUa':
+        return 'OPC UA';
+      case 'opcDa':
+        return 'OPC DA';
+      case 'opcAe':
+        return 'OPC A&E';
+    }
+  };
+
+  const rows = items.map((item) => {
+    const tv = item.latestValue;
+    const tsIso = tv?.sourceTimestampUtc ?? tv?.serverTimestampUtc ?? null;
+    return [
+      formatProto(item.protocol),
+      item.sessionDisplayName,
+      item.nodeId,
+      tv?.value ?? '',
+      tv?.quality ?? (item.paused ? 'Parado' : ''),
+      formatExportTimestamp(tsIso, timestampMode),
+      tv?.rawType ?? '',
+    ];
+  });
+
+  const lines: string[] = [
+    headers.map((h) => escapeDelimitedField(h, '\t')).join('\t'),
+    ...rows.map((row) =>
+      row.map((cell) => escapeDelimitedField(cell, '\t')).join('\t'),
+    ),
+  ];
+  return lines.join('\r\n');
+}
+
 export function buildAlarmsExport(
   events: AlarmEvent[],
   timestampMode: 'utc' | 'local',
@@ -132,6 +185,71 @@ export function buildAlarmsExport(
   ]);
 
   return buildDelimitedDocument(headers, rows, ',');
+}
+
+export function buildTreeCsvExport(
+  protocol: ProtocolKey,
+  serverName: string,
+  nodes: ExportedTreeNode[],
+): string {
+  const headers = [
+    'Protocol',
+    'Server',
+    'ParentPath',
+    'NodeId',
+    'DisplayName',
+    'BrowseName',
+    'NodeClass',
+    'DataType',
+    'AccessLevel',
+    'Description',
+  ];
+
+  const protoLabel = protocol.toUpperCase();
+  const rows = nodes.map((node) => [
+    protoLabel,
+    serverName,
+    node.parentPath,
+    node.nodeId,
+    node.displayName,
+    node.browseName,
+    node.nodeClass,
+    node.dataType ?? '',
+    node.accessLevel ?? '',
+    node.description ?? '',
+  ]);
+
+  return buildDelimitedDocument(headers, rows, ',');
+}
+
+export interface TreeJsonExportPayload {
+  exportedAt: string;
+  protocol: ProtocolKey;
+  serverName: string;
+  rootNodeId: string | null;
+  truncated: boolean;
+  totalNodes: number;
+  nodes: ExportedTreeNode[];
+}
+
+export function buildTreeJsonExport(params: {
+  protocol: ProtocolKey;
+  serverName: string;
+  rootNodeId: string | null;
+  truncated: boolean;
+  nodes: ExportedTreeNode[];
+  exportedAt?: string;
+}): string {
+  const payload: TreeJsonExportPayload = {
+    exportedAt: params.exportedAt ?? new Date().toISOString(),
+    protocol: params.protocol,
+    serverName: params.serverName,
+    rootNodeId: params.rootNodeId,
+    truncated: params.truncated,
+    totalNodes: params.nodes.length,
+    nodes: params.nodes,
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
 export function triggerBlobDownload(blob: Blob, fileName: string): void {

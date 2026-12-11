@@ -274,6 +274,7 @@ export interface MonitoredTagItem {
   displayName: string;
   protocol: ProtocolKey;
   samplingIntervalMs: number;
+  paused?: boolean;
   latestValue: TagValue | null;
 }
 

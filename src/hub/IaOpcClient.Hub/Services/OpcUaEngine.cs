@@ -61,10 +61,18 @@ public sealed class OpcUaEngine : IAsyncDisposable
 
     public event Action<TagValueDto[]>? TagValuesPublished;
 
+    public Task<(IReadOnlyList<DiscoveredServerDto> Servers, ProtocolScanResult Result)> ScanAsync(
+        string host,
+        int[]? uaPorts,
+        int timeoutMs,
+        CancellationToken cancellationToken = default) =>
+        ScanAsync(host, uaPorts, timeoutMs, explicitEndpointUrl: null, cancellationToken);
+
     public async Task<(IReadOnlyList<DiscoveredServerDto> Servers, ProtocolScanResult Result)> ScanAsync(
         string host,
         int[]? uaPorts,
         int timeoutMs,
+        string? explicitEndpointUrl,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -79,17 +87,17 @@ public sealed class OpcUaEngine : IAsyncDisposable
         var discoveredUrlsFromLds = new ConcurrentBag<string>();
 
         var probeTasks = new List<Task>();
+        var probedUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // Always query LDS (port 4840) via FindServersAsync
         probeTasks.Add(ProbeLdsAsync(host, DefaultLdsPort, clampedTimeout, config, discoveredUrlsFromLds, errors, cancellationToken));
 
-        // Probe requested ports in parallel via GetEndpointsAsync
-        foreach (var port in ports)
+        // If the caller specified an explicit opc.tcp://host:port/path URL, probe GetEndpoints directly on it
+        if (!string.IsNullOrWhiteSpace(explicitEndpointUrl) && probedUrls.Add(explicitEndpointUrl))
         {
-            var endpointUrl = BuildOpcTcpUrl(host, port);
             probeTasks.Add(ProbeEndpointsAsync(
                 host,
-                endpointUrl,
+                explicitEndpointUrl,
                 clampedTimeout,
                 config,
                 discoveredEndpoints,
@@ -97,13 +105,26 @@ public sealed class OpcUaEngine : IAsyncDisposable
                 cancellationToken));
         }
 
+        // Probe requested ports in parallel via GetEndpointsAsync
+        foreach (var port in ports)
+        {
+            var endpointUrl = BuildOpcTcpUrl(host, port);
+            if (probedUrls.Add(endpointUrl))
+            {
+                probeTasks.Add(ProbeEndpointsAsync(
+                    host,
+                    endpointUrl,
+                    clampedTimeout,
+                    config,
+                    discoveredEndpoints,
+                    errors,
+                    cancellationToken));
+            }
+        }
+
         await Task.WhenAll(probeTasks);
 
         // If LDS returned discovery URLs on other ports/paths not already probed, query GetEndpoints on them too
-        var probedUrls = new HashSet<string>(
-            ports.Select(p => BuildOpcTcpUrl(host, p)),
-            StringComparer.OrdinalIgnoreCase);
-
         var extraTasks = new List<Task>();
         foreach (var rawUrl in discoveredUrlsFromLds.Distinct(StringComparer.OrdinalIgnoreCase))
         {
