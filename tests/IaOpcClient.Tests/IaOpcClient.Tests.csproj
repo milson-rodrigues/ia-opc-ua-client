@@ -20,6 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\worker-classic\IaOpcClient.WorkerClassic\Com\OpcAeFilterMarshalBuffer.cs"
+             Link="WorkerClassic\OpcAeFilterMarshalBuffer.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\shared\IaOpcClient.Shared\IaOpcClient.Shared.csproj" />
     <ProjectReference Include="..\..\src\hub\IaOpcClient.Hub\IaOpcClient.Hub.csproj" />
     <ProjectReference Include="..\..\src\worker-classic\IaOpcClient.WorkerClassic\IaOpcClient.WorkerClassic.csproj"

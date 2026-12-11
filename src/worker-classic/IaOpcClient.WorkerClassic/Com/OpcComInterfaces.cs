@@ -606,13 +606,13 @@ internal interface IOPCEventSubscriptionMgt
     void SetFilter(
         [In] int dwEventType,
         [In] int dwNumCategories,
-        [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] int[]? pdwEventCategories,
+        [In] IntPtr pdwEventCategories,
         [In] int dwLowSeverity,
         [In] int dwHighSeverity,
         [In] int dwNumAreas,
-        [In, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr, SizeParamIndex = 5)] string[]? pszAreaList,
+        [In] IntPtr pszAreaList,
         [In] int dwNumSources,
-        [In, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr, SizeParamIndex = 7)] string[]? pszSourceList);
+        [In] IntPtr pszSourceList);
 
     void GetFilter(
         out int pdwEventType,

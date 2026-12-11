@@ -41,12 +41,70 @@ export interface ConnectServerModalProps {
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const DEFAULT_ENCRYPTED_POLICY = 'Basic256Sha256';
+
 const SECURITY_POLICIES = [
   'None',
   'Basic256Sha256',
   'Aes128_Sha256_RsaOaep',
   'Aes256_Sha256_RsaPss',
 ];
+
+function normalizePolicyKey(policy: string | null | undefined): string {
+  const trimmed = (policy ?? '').trim();
+  if (!trimmed) return 'none';
+  const hashIdx = trimmed.lastIndexOf('#');
+  return (hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : trimmed).toLowerCase();
+}
+
+function isNonePolicy(policy: string | null | undefined): boolean {
+  return normalizePolicyKey(policy) === 'none';
+}
+
+function getEndpointPolicyName(ep: OpcUaEndpointInfo): string {
+  return ep.securityPolicyName || ep.securityPolicyUri || 'None';
+}
+
+function normalizeSecurityPair(
+  mode: OpcUaSecurityMode,
+  policy: string | null | undefined,
+): { mode: OpcUaSecurityMode; policy: string } {
+  if (mode === 'none') {
+    return { mode: 'none', policy: 'None' };
+  }
+  const trimmed = (policy ?? '').trim();
+  return {
+    mode,
+    policy: isNonePolicy(trimmed) ? DEFAULT_ENCRYPTED_POLICY : trimmed,
+  };
+}
+
+function findMatchingEndpointIndex(
+  endpoints: OpcUaEndpointInfo[],
+  mode: OpcUaSecurityMode,
+  policy: string,
+  preferredUrl?: string,
+): number {
+  const targetPolicyKey = normalizePolicyKey(policy);
+  let fallbackIndex = -1;
+
+  for (let i = 0; i < endpoints.length; i += 1) {
+    const ep = endpoints[i];
+    if (
+      ep.securityMode === mode &&
+      normalizePolicyKey(getEndpointPolicyName(ep)) === targetPolicyKey
+    ) {
+      if (preferredUrl && ep.endpointUrl === preferredUrl) {
+        return i;
+      }
+      if (fallbackIndex === -1) {
+        fallbackIndex = i;
+      }
+    }
+  }
+
+  return fallbackIndex;
+}
 
 const THUMBPRINT_RE =
   /thumbprint[\s:=#([{-]*([0-9a-fA-F]{2}(?:[:\s-]?[0-9a-fA-F]{2}){15,31})/i;
@@ -193,6 +251,19 @@ export function ConnectServerModal({
     () => selectBestEndpointIndex(discoveredEndpoints),
     [discoveredEndpoints],
   );
+  const availableSecurityPolicies = useMemo(() => {
+    const policies = [...SECURITY_POLICIES];
+    for (const ep of discoveredEndpoints) {
+      const epPolicy = getEndpointPolicyName(ep);
+      if (epPolicy && !policies.includes(epPolicy)) {
+        policies.push(epPolicy);
+      }
+    }
+    if (securityPolicy && !policies.includes(securityPolicy)) {
+      policies.push(securityPolicy);
+    }
+    return policies;
+  }, [discoveredEndpoints, securityPolicy]);
 
   useEffect(() => {
     if (!open) return;
@@ -211,10 +282,12 @@ export function ConnectServerModal({
       setEndpointOrProgId(chosenEp?.endpointUrl ?? server.endpointOrProgId);
       setClsid(server.clsid ?? '');
       setSelectedEndpointIdx(bestIndex);
-      setSecurityMode(chosenEp?.securityMode ?? 'none');
-      setSecurityPolicy(
-        chosenEp?.securityPolicyName || chosenEp?.securityPolicyUri || 'None',
+      const normalizedSecurity = normalizeSecurityPair(
+        chosenEp?.securityMode ?? 'none',
+        chosenEp ? getEndpointPolicyName(chosenEp) : 'None',
       );
+      setSecurityMode(normalizedSecurity.mode);
+      setSecurityPolicy(normalizedSecurity.policy);
       setSecurityFromEndpoint(Boolean(chosenEp));
       setAuthMode(
         getDefaultAuthMode(
@@ -334,9 +407,109 @@ export function ConnectServerModal({
     const ep = discoveredEndpoints[idx];
     if (!ep) return;
     setEndpointOrProgId(ep.endpointUrl);
-    setSecurityMode(ep.securityMode);
-    setSecurityPolicy(ep.securityPolicyName || ep.securityPolicyUri || 'None');
+    const normalizedSecurity = normalizeSecurityPair(
+      ep.securityMode,
+      getEndpointPolicyName(ep),
+    );
+    setSecurityMode(normalizedSecurity.mode);
+    setSecurityPolicy(normalizedSecurity.policy);
     setSecurityFromEndpoint(true);
+    setErrorMsg(null);
+    setUntrustedCert(null);
+  };
+
+  const applySecuritySelection = (
+    nextMode: OpcUaSecurityMode,
+    nextPolicy: string,
+  ) => {
+    const normalized = normalizeSecurityPair(nextMode, nextPolicy);
+    setSecurityMode(normalized.mode);
+    setSecurityPolicy(normalized.policy);
+
+    const matchedIdx = findMatchingEndpointIndex(
+      discoveredEndpoints,
+      normalized.mode,
+      normalized.policy,
+      endpointOrProgId,
+    );
+
+    if (matchedIdx >= 0) {
+      const matchedEp = discoveredEndpoints[matchedIdx];
+      setSelectedEndpointIdx(matchedIdx);
+      setEndpointOrProgId(matchedEp.endpointUrl);
+      setSecurityFromEndpoint(true);
+    } else {
+      setSelectedEndpointIdx(-1);
+      setSecurityFromEndpoint(false);
+    }
+  };
+
+  const handleSecurityModeChange = (nextMode: OpcUaSecurityMode) => {
+    let nextPolicy = securityPolicy;
+
+    if (nextMode === 'none') {
+      nextPolicy = 'None';
+    } else if (isNonePolicy(securityPolicy)) {
+      const modeMatch = discoveredEndpoints.find(
+        (ep) =>
+          ep.securityMode === nextMode &&
+          !isNonePolicy(getEndpointPolicyName(ep)),
+      );
+      const anyEncrypted = discoveredEndpoints.find(
+        (ep) =>
+          ep.securityMode !== 'none' &&
+          !isNonePolicy(getEndpointPolicyName(ep)),
+      );
+      nextPolicy = modeMatch
+        ? getEndpointPolicyName(modeMatch)
+        : anyEncrypted
+          ? getEndpointPolicyName(anyEncrypted)
+          : DEFAULT_ENCRYPTED_POLICY;
+    }
+
+    applySecuritySelection(nextMode, nextPolicy);
+    setErrorMsg(null);
+    setUntrustedCert(null);
+  };
+
+  const handleSecurityPolicyChange = (nextPolicy: string) => {
+    let nextMode: OpcUaSecurityMode = securityMode;
+
+    if (isNonePolicy(nextPolicy)) {
+      nextMode = 'none';
+    } else if (securityMode === 'none') {
+      const targetPolicyKey = normalizePolicyKey(nextPolicy);
+      const exactPolicyEndpoints = discoveredEndpoints.filter(
+        (ep) =>
+          ep.securityMode !== 'none' &&
+          normalizePolicyKey(getEndpointPolicyName(ep)) === targetPolicyKey,
+      );
+
+      if (exactPolicyEndpoints.length > 0) {
+        nextMode = exactPolicyEndpoints.some(
+          (ep) => ep.securityMode === 'signAndEncrypt',
+        )
+          ? 'signAndEncrypt'
+          : 'sign';
+      } else {
+        const encryptedEndpoints = discoveredEndpoints.filter(
+          (ep) => ep.securityMode !== 'none',
+        );
+        if (
+          encryptedEndpoints.length > 0 &&
+          !encryptedEndpoints.some(
+            (ep) => ep.securityMode === 'signAndEncrypt',
+          ) &&
+          encryptedEndpoints.some((ep) => ep.securityMode === 'sign')
+        ) {
+          nextMode = 'sign';
+        } else {
+          nextMode = 'signAndEncrypt';
+        }
+      }
+    }
+
+    applySecuritySelection(nextMode, nextPolicy);
     setErrorMsg(null);
     setUntrustedCert(null);
   };
@@ -384,11 +557,17 @@ export function ConnectServerModal({
       clsid: clsid.trim() || undefined,
       authMode,
       ...(protocol === 'opcUa'
-        ? {
-            securityMode,
-            securityPolicy,
-            autoAcceptUntrustedCertificate,
-          }
+        ? (() => {
+            const normalized = normalizeSecurityPair(
+              securityMode,
+              securityPolicy,
+            );
+            return {
+              securityMode: normalized.mode,
+              securityPolicy: normalized.policy,
+              autoAcceptUntrustedCertificate,
+            };
+          })()
         : {}),
       ...(protocol === 'opcDa' ? { daUseAsync: false } : {}),
       ...(needsCredentials
@@ -604,6 +783,11 @@ export function ConnectServerModal({
                   onChange={(e) => handleEndpointSelect(Number(e.target.value))}
                   disabled={busy}
                 >
+                  {selectedEndpointIdx === -1 && (
+                    <option value={-1} disabled>
+                      Personalizado (manual)
+                    </option>
+                  )}
                   {discoveredEndpoints.map((ep, idx) => (
                     <option
                       key={`${ep.endpointUrl}-${ep.securityMode}-${ep.securityPolicyName}-${idx}`}
@@ -668,10 +852,11 @@ export function ConnectServerModal({
                     id="conn-security-mode"
                     className="input"
                     value={securityMode}
-                    onChange={(e) => {
-                      setSecurityMode(e.target.value as OpcUaSecurityMode);
-                      setSecurityFromEndpoint(false);
-                    }}
+                    onChange={(e) =>
+                      handleSecurityModeChange(
+                        e.target.value as OpcUaSecurityMode,
+                      )
+                    }
                     disabled={busy}
                   >
                     <option value="none">None (Sem criptografia)</option>
@@ -693,16 +878,10 @@ export function ConnectServerModal({
                     id="conn-security-policy"
                     className="input input--mono"
                     value={securityPolicy}
-                    onChange={(e) => {
-                      setSecurityPolicy(e.target.value);
-                      setSecurityFromEndpoint(false);
-                    }}
+                    onChange={(e) => handleSecurityPolicyChange(e.target.value)}
                     disabled={busy}
                   >
-                    {!SECURITY_POLICIES.includes(securityPolicy) && (
-                      <option value={securityPolicy}>{securityPolicy}</option>
-                    )}
-                    {SECURITY_POLICIES.map((pol) => (
+                    {availableSecurityPolicies.map((pol) => (
                       <option key={pol} value={pol}>
                         {pol}
                       </option>

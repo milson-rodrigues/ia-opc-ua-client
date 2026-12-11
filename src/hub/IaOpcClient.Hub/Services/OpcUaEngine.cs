@@ -84,50 +84,74 @@ public sealed class OpcUaEngine : IAsyncDisposable
 
         var discoveredEndpoints = new ConcurrentBag<DiscoveredEndpointBundle>();
         var errors = new ConcurrentBag<string>();
-        var discoveredUrlsFromLds = new ConcurrentBag<string>();
+        var discoveredUrls = new ConcurrentBag<string>();
 
         var probeTasks = new List<Task>();
         var probedUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var findServersProbedPorts = new HashSet<int> { DefaultLdsPort };
 
         // Always query LDS (port 4840) via FindServersAsync
-        probeTasks.Add(ProbeLdsAsync(host, DefaultLdsPort, clampedTimeout, config, discoveredUrlsFromLds, errors, cancellationToken));
+        probeTasks.Add(ProbeLdsAsync(host, DefaultLdsPort, clampedTimeout, config, discoveredUrls, errors, cancellationToken));
 
         // If the caller specified an explicit opc.tcp://host:port/path URL, probe GetEndpoints directly on it
-        if (!string.IsNullOrWhiteSpace(explicitEndpointUrl) && probedUrls.Add(explicitEndpointUrl))
+        if (!string.IsNullOrWhiteSpace(explicitEndpointUrl))
         {
-            probeTasks.Add(ProbeEndpointsAsync(
-                host,
-                explicitEndpointUrl,
-                clampedTimeout,
-                config,
-                discoveredEndpoints,
-                errors,
-                cancellationToken));
+            var normalizedExplicitUrl = explicitEndpointUrl.Trim().TrimEnd('/');
+            if (probedUrls.Add(normalizedExplicitUrl))
+            {
+                var explicitPort = Uri.TryCreate(normalizedExplicitUrl, UriKind.Absolute, out var explicitUri) && explicitUri.Port > 0
+                    ? explicitUri.Port
+                    : DefaultLdsPort;
+                var queryFindServers = findServersProbedPorts.Add(explicitPort);
+
+                probeTasks.Add(ProbeEndpointsAsync(
+                    host,
+                    normalizedExplicitUrl,
+                    clampedTimeout,
+                    config,
+                    discoveredEndpoints,
+                    discoveredUrls,
+                    errors,
+                    queryFindServers,
+                    cancellationToken));
+            }
         }
 
-        // Probe requested ports in parallel via GetEndpointsAsync
+        // Probe requested ports in parallel via GetEndpointsAsync (and FindServersAsync on responding non-4840 ports)
         foreach (var port in ports)
         {
             var endpointUrl = BuildOpcTcpUrl(host, port);
             if (probedUrls.Add(endpointUrl))
             {
+                var queryFindServers = findServersProbedPorts.Add(port);
+
                 probeTasks.Add(ProbeEndpointsAsync(
                     host,
                     endpointUrl,
                     clampedTimeout,
                     config,
                     discoveredEndpoints,
+                    discoveredUrls,
                     errors,
+                    queryFindServers,
                     cancellationToken));
             }
         }
 
         await Task.WhenAll(probeTasks);
 
-        // If LDS returned discovery URLs on other ports/paths not already probed, query GetEndpoints on them too
+        const int maxExtraDiscoveryProbes = 32;
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Follow all discovery URLs returned by LDS, FindServersAsync on responding ports, and EndpointDescription.Server.DiscoveryUrls
         var extraTasks = new List<Task>();
-        foreach (var rawUrl in discoveredUrlsFromLds.Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var rawUrl in discoveredUrls.Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            if (extraTasks.Count >= maxExtraDiscoveryProbes)
+            {
+                break;
+            }
+
             if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
                 !string.Equals(uri.Scheme, "opc.tcp", StringComparison.OrdinalIgnoreCase))
             {
@@ -143,7 +167,9 @@ public sealed class OpcUaEngine : IAsyncDisposable
                     clampedTimeout,
                     config,
                     discoveredEndpoints,
+                    discoveredUrls: null,
                     errors,
+                    queryFindServers: false,
                     cancellationToken));
             }
         }
@@ -826,6 +852,25 @@ public sealed class OpcUaEngine : IAsyncDisposable
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         probeCts.CancelAfter(timeoutMs);
 
+        await QueryFindServersOnOpenPortAsync(
+            new Uri(ldsUrl),
+            port,
+            timeoutMs,
+            config,
+            discoveredUrls,
+            errors,
+            probeCts.Token);
+    }
+
+    private static async Task QueryFindServersOnOpenPortAsync(
+        Uri discoveryUri,
+        int port,
+        int timeoutMs,
+        ApplicationConfiguration config,
+        ConcurrentBag<string> discoveredUrls,
+        ConcurrentBag<string> errors,
+        CancellationToken cancellationToken)
+    {
         try
         {
             var endpointConfiguration = EndpointConfiguration.Create(config);
@@ -833,36 +878,69 @@ public sealed class OpcUaEngine : IAsyncDisposable
 
             using var client = await DiscoveryClient.CreateAsync(
                 config,
-                new Uri(ldsUrl),
+                discoveryUri,
                 endpointConfiguration,
                 DiagnosticsMasks.None,
-                probeCts.Token);
+                cancellationToken);
 
-            var apps = await client.FindServersAsync(null, probeCts.Token);
-            if (apps is null)
-            {
-                return;
-            }
-
-            foreach (var app in apps)
-            {
-                if (app.DiscoveryUrls is null)
-                {
-                    continue;
-                }
-
-                foreach (var url in app.DiscoveryUrls)
-                {
-                    if (!string.IsNullOrWhiteSpace(url))
-                    {
-                        discoveredUrls.Add(url);
-                    }
-                }
-            }
+            var apps = await client.FindServersAsync(null, cancellationToken);
+            CollectApplicationDiscoveryUrls(apps, discoveredUrls);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {
-            errors.Add($"LDS ({port}): {ex.Message}");
+            errors.Add($"FindServers ({port}): {ex.Message}");
+        }
+    }
+
+    private static void CollectApplicationDiscoveryUrls(
+        ApplicationDescriptionCollection? apps,
+        ConcurrentBag<string> discoveredUrls)
+    {
+        if (apps is null)
+        {
+            return;
+        }
+
+        foreach (var app in apps)
+        {
+            if (app.DiscoveryUrls is null)
+            {
+                continue;
+            }
+
+            foreach (var url in app.DiscoveryUrls)
+            {
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    discoveredUrls.Add(url);
+                }
+            }
+        }
+    }
+
+    private static void CollectEndpointDiscoveryUrls(
+        EndpointDescriptionCollection endpoints,
+        ConcurrentBag<string> discoveredUrls)
+    {
+        foreach (var ep in endpoints)
+        {
+            if (!string.IsNullOrWhiteSpace(ep.EndpointUrl))
+            {
+                discoveredUrls.Add(ep.EndpointUrl);
+            }
+
+            if (ep.Server?.DiscoveryUrls is null)
+            {
+                continue;
+            }
+
+            foreach (var url in ep.Server.DiscoveryUrls)
+            {
+                if (!string.IsNullOrWhiteSpace(url))
+                {
+                    discoveredUrls.Add(url);
+                }
+            }
         }
     }
 
@@ -872,7 +950,9 @@ public sealed class OpcUaEngine : IAsyncDisposable
         int timeoutMs,
         ApplicationConfiguration config,
         ConcurrentBag<DiscoveredEndpointBundle> target,
+        ConcurrentBag<string>? discoveredUrls,
         ConcurrentBag<string> errors,
+        bool queryFindServers,
         CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(endpointUrl, UriKind.Absolute, out var uri))
@@ -891,6 +971,7 @@ public sealed class OpcUaEngine : IAsyncDisposable
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         probeCts.CancelAfter(timeoutMs);
 
+        var findServersQueried = false;
         try
         {
             var endpointConfiguration = EndpointConfiguration.Create(config);
@@ -903,17 +984,54 @@ public sealed class OpcUaEngine : IAsyncDisposable
                 DiagnosticsMasks.None,
                 probeCts.Token);
 
-            var endpoints = await client.GetEndpointsAsync(null, probeCts.Token);
+            var endpointsResponse = await client.GetEndpointsAsync(
+                requestHeader: null,
+                endpointUrl: uri.AbsoluteUri,
+                localeIds: null,
+                profileUris: null,
+                ct: probeCts.Token);
+            var endpoints = endpointsResponse?.Endpoints;
             sw.Stop();
 
             if (endpoints is { Count: > 0 })
             {
                 target.Add(new DiscoveredEndpointBundle(endpointUrl, sw.ElapsedMilliseconds, endpoints));
+
+                if (discoveredUrls is not null)
+                {
+                    CollectEndpointDiscoveryUrls(endpoints, discoveredUrls);
+                }
+            }
+
+            if (queryFindServers && discoveredUrls is not null)
+            {
+                findServersQueried = true;
+                try
+                {
+                    var apps = await client.FindServersAsync(null, probeCts.Token);
+                    CollectApplicationDiscoveryUrls(apps, discoveredUrls);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+                {
+                    errors.Add($"FindServers ({port}): {ex.Message}");
+                }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
         {
             errors.Add($"{endpointUrl}: {ex.Message}");
+
+            if (queryFindServers && !findServersQueried && discoveredUrls is not null && !probeCts.IsCancellationRequested)
+            {
+                await QueryFindServersOnOpenPortAsync(
+                    uri,
+                    port,
+                    timeoutMs,
+                    config,
+                    discoveredUrls,
+                    errors,
+                    probeCts.Token);
+            }
         }
     }
 
@@ -978,9 +1096,23 @@ public sealed class OpcUaEngine : IAsyncDisposable
                         LatencyMs: bundle.LatencyMs);
                     grouped[dedupeKey] = acc;
                 }
-                else if (bundle.LatencyMs < acc.LatencyMs)
+                else
                 {
-                    acc.LatencyMs = bundle.LatencyMs;
+                    if (bundle.LatencyMs < acc.LatencyMs)
+                    {
+                        acc.LatencyMs = bundle.LatencyMs;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(acc.ProductUri) && !string.IsNullOrWhiteSpace(ep.Server?.ProductUri))
+                    {
+                        acc.ProductUri = ep.Server.ProductUri;
+                    }
+
+                    if (string.Equals(acc.Name, acc.PrimaryEndpointUrl, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(ep.Server?.ApplicationName?.Text))
+                    {
+                        acc.Name = ep.Server.ApplicationName.Text;
+                    }
                 }
 
                 var endpointInfo = MapEndpointInfo(ep, normalizedEpUrl);
@@ -991,9 +1123,29 @@ public sealed class OpcUaEngine : IAsyncDisposable
         var servers = new List<DiscoveredServerDto>(grouped.Count);
         foreach (var acc in grouped.Values.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase))
         {
+            var pathCoveredEndpoints = new HashSet<(int Port, OpcUaSecurityMode Mode, string PolicyUri)>();
+            foreach (var ep in acc.Endpoints)
+            {
+                if (HasEndpointPath(ep.EndpointUrl))
+                {
+                    pathCoveredEndpoints.Add((
+                        ExtractEndpointPort(ep.EndpointUrl),
+                        ep.SecurityMode,
+                        ep.SecurityPolicyUri.ToUpperInvariant()));
+                }
+            }
+
             var endpoints = acc.Endpoints
+                .Where(e => HasEndpointPath(e.EndpointUrl) ||
+                            !pathCoveredEndpoints.Contains((
+                                ExtractEndpointPort(e.EndpointUrl),
+                                e.SecurityMode,
+                                e.SecurityPolicyUri.ToUpperInvariant())))
                 .OrderByDescending(e => e.SecurityLevel)
-                .ThenBy(e => e.SecurityMode)
+                .ThenByDescending(e => e.SecurityMode)
+                .ThenByDescending(e => HasEndpointPath(e.EndpointUrl))
+                .ThenBy(e => e.SecurityPolicyName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(e => e.EndpointUrl, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 
             var requiresCredentials = endpoints.Length > 0 &&
@@ -1691,6 +1843,27 @@ public sealed class OpcUaEngine : IAsyncDisposable
         return $"opc.tcp://{formattedHost}:{port}";
     }
 
+    private static bool HasEndpointPath(string? endpointUrl)
+    {
+        if (string.IsNullOrWhiteSpace(endpointUrl) ||
+            !Uri.TryCreate(endpointUrl, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return !string.IsNullOrEmpty(uri.AbsolutePath) &&
+               !string.Equals(uri.AbsolutePath, "/", StringComparison.Ordinal);
+    }
+
+    private static int ExtractEndpointPort(string? endpointUrl)
+    {
+        return !string.IsNullOrWhiteSpace(endpointUrl) &&
+               Uri.TryCreate(endpointUrl, UriKind.Absolute, out var uri) &&
+               uri.Port > 0
+            ? uri.Port
+            : DefaultLdsPort;
+    }
+
     private static string RewriteUrlHost(string url, string targetHost, int fallbackPort)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
@@ -1751,9 +1924,9 @@ public sealed class OpcUaEngine : IAsyncDisposable
         private readonly HashSet<string> _endpointKeys = new(StringComparer.OrdinalIgnoreCase);
 
         public string Key { get; } = Key;
-        public string Name { get; } = Name;
+        public string Name { get; set; } = Name;
         public string? ApplicationUri { get; } = ApplicationUri;
-        public string? ProductUri { get; } = ProductUri;
+        public string? ProductUri { get; set; } = ProductUri;
         public string PrimaryEndpointUrl { get; } = PrimaryEndpointUrl;
         public long LatencyMs { get; set; } = LatencyMs;
         public List<OpcUaEndpointInfo> Endpoints { get; } = [];

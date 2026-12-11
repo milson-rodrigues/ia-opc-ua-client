@@ -382,22 +382,23 @@ internal sealed class OpcAeEngine(
                     session.Credentials,
                     session.AuthIdentity);
 
-                var areas = request.Areas?
-                    .Where(a => !string.IsNullOrWhiteSpace(a))
-                    .Select(a => a.Trim())
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray();
-
-                subMgt.SetFilter(
-                    OpcAeConstants.AllEvents,
-                    dwNumCategories: 0,
-                    pdwEventCategories: null,
-                    dwLowSeverity: request.MinSeverity,
-                    dwHighSeverity: AlarmEventDto.MaxSeverity,
-                    dwNumAreas: areas?.Length ?? 0,
-                    pszAreaList: areas is { Length: > 0 } ? areas : null,
-                    dwNumSources: 0,
-                    pszSourceList: null);
+                var lowSeverity = Math.Clamp(request.MinSeverity, 1, AlarmEventDto.MaxSeverity);
+                using (var filterArgs = OpcAeFilterMarshalBuffer.Create(
+                    categories: null,
+                    areas: request.Areas,
+                    sources: null))
+                {
+                    subMgt.SetFilter(
+                        OpcAeConstants.AllEvents,
+                        dwNumCategories: filterArgs.NumCategories,
+                        pdwEventCategories: filterArgs.CategoriesPtr,
+                        dwLowSeverity: lowSeverity,
+                        dwHighSeverity: AlarmEventDto.MaxSeverity,
+                        dwNumAreas: filterArgs.NumAreas,
+                        pszAreaList: filterArgs.AreaListPtr,
+                        dwNumSources: filterArgs.NumSources,
+                        pszSourceList: filterArgs.SourceListPtr);
+                }
 
                 var cpc = DcomInterop.QueryInterfaceWithBlanket<IConnectionPointContainer>(
                     subObj,
@@ -447,7 +448,7 @@ internal sealed class OpcAeEngine(
                     subscribed = true,
                     revisedBufferTimeMs = revisedBufferTime,
                     revisedMaxSize,
-                    minSeverity = request.MinSeverity
+                    minSeverity = lowSeverity
                 };
             }
             catch
