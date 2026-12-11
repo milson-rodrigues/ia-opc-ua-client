@@ -9,6 +9,10 @@ namespace IaOpcClient.Hub.Services;
 
 public sealed class UnifiedSessionManager : IHostedService, IAsyncDisposable
 {
+    internal const string AeAreaBrowserNotImplementedMessage =
+        "Este servidor OPC A&E não implementa navegação de áreas (CreateAreaBrowser / E_NOTIMPL). " +
+        "Você pode assinar todos os alarmes normalmente na tela Alarmes (A&E) deixando o filtro de áreas vazio.";
+
     private readonly OpcUaEngine _opcUaEngine;
     private readonly IWorkerClassicHost _workerClassicHost;
     private readonly IHubContext<OpcRealtimeHub> _hubContext;
@@ -96,6 +100,7 @@ public sealed class UnifiedSessionManager : IHostedService, IAsyncDisposable
             _alarmBuffers.TryAdd(session.SessionId, new AlarmCircularBuffer(SubscribeAlarmsRequest.DefaultMaxBufferSize));
         }
 
+        HubLog.ClassicSessionConnected(_logger, session.SessionId, session.Protocol, session.EndpointOrProgId, session.Host);
         await BroadcastAsync(OpcRealtimeHub.SessionStateChangedEvent, session);
         return session;
     }
@@ -135,6 +140,7 @@ public sealed class UnifiedSessionManager : IHostedService, IAsyncDisposable
             }
 
             var disconnected = session with { State = ServerSessionState.Disconnected };
+            HubLog.ClassicSessionDisconnected(_logger, session.SessionId, session.Protocol);
             await BroadcastAsync(OpcRealtimeHub.SessionStateChangedEvent, disconnected);
             return true;
         }
@@ -153,11 +159,33 @@ public sealed class UnifiedSessionManager : IHostedService, IAsyncDisposable
         }
 
         var classic = GetRequiredClassicSession(request.SessionId);
-        var response = classic.Protocol == OpcProtocol.OpcDa
-            ? await _workerClassicHost.DaBrowseAsync(request, cancellationToken)
-            : await _workerClassicHost.AeBrowseAreasAsync(request, cancellationToken);
+        if (classic.Protocol == OpcProtocol.OpcDa)
+        {
+            var daResponse = await _workerClassicHost.DaBrowseAsync(request, cancellationToken);
+            return DeserializeOrThrow<BrowseResponse>(daResponse, "classic_browse_failed");
+        }
 
-        return DeserializeOrThrow<BrowseResponse>(response, "classic_browse_failed");
+        var aeResponse = await _workerClassicHost.AeBrowseAreasAsync(request, cancellationToken);
+        if (!aeResponse.IsSuccess && IsAeAreaBrowserNotImplementedError(aeResponse.Error))
+        {
+            HubLog.OpcAeAreaBrowsingUnsupported(_logger, request.SessionId, AeAreaBrowserNotImplementedMessage);
+            return new BrowseResponse
+            {
+                SessionId = request.SessionId,
+                ParentNodeId = string.IsNullOrWhiteSpace(request.NodeId) ? null : request.NodeId.Trim(),
+                Nodes = [],
+                ContinuationPoint = null,
+                DiagnosticMessage = AeAreaBrowserNotImplementedMessage
+            };
+        }
+
+        var browseResult = DeserializeOrThrow<BrowseResponse>(aeResponse, "classic_browse_failed");
+        if (!string.IsNullOrWhiteSpace(browseResult.DiagnosticMessage))
+        {
+            HubLog.OpcAeAreaBrowsingUnsupported(_logger, request.SessionId, browseResult.DiagnosticMessage);
+        }
+
+        return browseResult;
     }
 
     public async Task<IReadOnlyList<TagValueDto>> ReadTagsAsync(
@@ -537,6 +565,22 @@ public sealed class UnifiedSessionManager : IHostedService, IAsyncDisposable
         }
 
         return [];
+    }
+
+    private static bool IsAeAreaBrowserNotImplementedError(WorkerError? error)
+    {
+        if (error is null)
+        {
+            return false;
+        }
+
+        var combined = $"{error.Message} {error.Details}";
+        return combined.Contains("E_NOTIMPL", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("0x80004001", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("E_NOINTERFACE", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("0x80004002", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("NotImplemented", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("not implemented", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? CombineHints(string? first, string? second)

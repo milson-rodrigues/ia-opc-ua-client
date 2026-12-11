@@ -9,6 +9,7 @@ public sealed class OpcRealtimeHub : Microsoft.AspNetCore.SignalR.Hub
     public const string TagValuesUpdatedEvent = "TagValuesUpdated";
     public const string AlarmEventsReceivedEvent = "AlarmEventsReceived";
     public const string SessionStateChangedEvent = "SessionStateChanged";
+    public const string LogEntryEvent = "LogEntry";
 
     public Task JoinSession(string sessionId)
     {

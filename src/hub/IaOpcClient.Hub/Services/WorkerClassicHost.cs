@@ -19,6 +19,7 @@ public sealed class WorkerClassicHost : IWorkerClassicHost, IHostedService
     private readonly ConcurrentDictionary<string, WorkerProcessChannel> _sessionChannels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<WorkerProcessChannel, byte> _transientChannels = new();
     private readonly ILogger<WorkerClassicHost> _logger;
+    private readonly AppLogStore? _appLogStore;
     private readonly string? _configuredPath;
 
     private WorkerProcessChannel? _defaultChannel;
@@ -29,9 +30,11 @@ public sealed class WorkerClassicHost : IWorkerClassicHost, IHostedService
         PortablePaths portablePaths,
         HubLaunchOptions launchOptions,
         IHostEnvironment environment,
-        ILogger<WorkerClassicHost> logger)
+        ILogger<WorkerClassicHost> logger,
+        AppLogStore? appLogStore = null)
     {
         _logger = logger;
+        _appLogStore = appLogStore;
 
         if (!OperatingSystem.IsWindows())
         {
@@ -358,7 +361,7 @@ public sealed class WorkerClassicHost : IWorkerClassicHost, IHostedService
                     _configuredPath,
                     workingDir,
                     credentials,
-                    line => HubLog.WorkerStderr(_logger, line),
+                    RecordWorkerStderr,
                     out var netCredProcess,
                     out win32Error,
                     out win32Message) && netCredProcess is not null)
@@ -523,7 +526,7 @@ public sealed class WorkerClassicHost : IWorkerClassicHost, IHostedService
         {
             if (!string.IsNullOrWhiteSpace(e.Data))
             {
-                HubLog.WorkerStderr(_logger, e.Data);
+                RecordWorkerStderr(e.Data);
             }
         };
 
@@ -622,6 +625,41 @@ public sealed class WorkerClassicHost : IWorkerClassicHost, IHostedService
                 }
             }
         }
+    }
+
+    private void RecordWorkerStderr(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        var redacted = AppLogStore.RedactSensitiveText(line.Trim());
+        var level = InferWorkerLogLevel(redacted);
+        _appLogStore?.Add(level, "WorkerClassic", redacted);
+        HubLog.WorkerStderr(_logger, redacted);
+    }
+
+    private static string InferWorkerLogLevel(string line)
+    {
+        if (line.Contains("[Info]", StringComparison.OrdinalIgnoreCase))
+        {
+            return "info";
+        }
+
+        if (line.Contains("[Debug]", StringComparison.OrdinalIgnoreCase))
+        {
+            return "debug";
+        }
+
+        if (line.Contains("[Error]", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Erro ", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Exception", StringComparison.OrdinalIgnoreCase))
+        {
+            return "error";
+        }
+
+        return "warn";
     }
 
     private string NextRequestId() =>

@@ -28,6 +28,7 @@ internal static class DcomDiagnostics
     public const int RPC_S_CALL_FAILED = unchecked((int)0x800706BE);
     public const int RPC_S_CALL_FAILED_DNE = unchecked((int)0x800706BF);
     public const int REGDB_E_CLASSNOTREG = unchecked((int)0x80040154);
+    public const int E_NOTIMPL = unchecked((int)0x80004001);
     public const int E_NOINTERFACE = unchecked((int)0x80004002);
     public const int CO_E_CLASSSTRING = unchecked((int)0x800401F3);
     public const int CO_E_SERVER_EXEC_FAILURE = unchecked((int)0x80080005);
@@ -87,6 +88,12 @@ internal static class DcomDiagnostics
                 ErrorCode: "REGDB_E_CLASSNOTREG",
                 Message: $"Classe COM não registrada ao executar '{context}'.",
                 DiagnosticHint: "O serviço OPCEnum ou o servidor OPC Classic alvo não está instalado/registrado neste host, ou há incompatibilidade de arquitetura 32-bit vs 64-bit (tente o worker win-x86 para servidores 32-bit in-proc).",
+                HResult: hr),
+
+            E_NOTIMPL => new DcomErrorInfo(
+                ErrorCode: "E_NOTIMPL",
+                Message: $"Operação opcional não implementada pelo servidor OPC ao executar '{context}'.",
+                DiagnosticHint: "O servidor OPC alvo não implementa este método opcional da especificação.",
                 HResult: hr),
 
             E_NOINTERFACE => new DcomErrorInfo(

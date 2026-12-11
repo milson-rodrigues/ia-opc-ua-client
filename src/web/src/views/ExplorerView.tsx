@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -13,6 +13,7 @@ import {
   Folder,
   FolderPlus,
   FolderTree,
+  Info,
   Layers,
   ListPlus,
   Loader2,
@@ -23,6 +24,7 @@ import {
   Server,
   Tag,
   Unplug,
+  X,
 } from 'lucide-react';
 import {
   browseNodes,
@@ -53,6 +55,8 @@ import {
   collectRecursiveTreeNodes,
   isContainerNode,
   isMonitorableTagNode,
+  MAX_DEEP_SEARCH_DEPTH,
+  MAX_DEEP_SEARCH_FOLDERS,
   MAX_EXPORT_DEPTH,
   MAX_EXPORT_NODES,
   MAX_RECURSIVE_MONITOR_DEPTH,
@@ -69,14 +73,16 @@ interface ExplorerViewProps {
   onMonitorNode: (
     session: ServerSession,
     node: BrowseNode,
+    tagPath?: string,
   ) => Promise<{ addedCount: number; totalCount: number; isRunning: boolean }>;
   onMonitorNodesBatch: (
     session: ServerSession,
-    nodes: BrowseNode[],
+    nodes: (BrowseNode & { tagPath?: string })[],
   ) => Promise<{ addedCount: number; totalCount: number; isRunning: boolean }>;
   onSubscribeAlarmArea: (session: ServerSession, area: string) => Promise<void>;
   onRecordTagValues: (values: TagValue[]) => void;
   onNavigateToMonitoring: () => void;
+  onNavigateToAlarms: () => void;
 }
 
 interface TreeBranchState {
@@ -84,6 +90,7 @@ interface TreeBranchState {
   continuationPoint: string | null;
   loading: boolean;
   error: string | null;
+  diagnosticMessage: string | null;
 }
 
 interface ActionFeedback {
@@ -146,15 +153,22 @@ export function ExplorerView({
   onSubscribeAlarmArea,
   onRecordTagValues,
   onNavigateToMonitoring,
+  onNavigateToAlarms,
 }: ExplorerViewProps) {
   const [refreshingSessions, setRefreshingSessions] = useState(false);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
   const [branches, setBranches] = useState<Record<string, TreeBranchState>>({});
+  const branchesRef = useRef<Record<string, TreeBranchState>>(branches);
+  branchesRef.current = branches;
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [selectedNode, setSelectedNode] = useState<BrowseNode | null>(null);
   const [filterText, setFilterText] = useState('');
+
+  const [deepSearchRunning, setDeepSearchRunning] = useState(false);
+  const [deepSearchProgress, setDeepSearchProgress] = useState<string | null>(null);
+  const deepSearchAbortRef = useRef<AbortController | null>(null);
 
   const [readingNode, setReadingNode] = useState(false);
   const [subscribingNode, setSubscribingNode] = useState(false);
@@ -202,6 +216,7 @@ export function ExplorerView({
           continuationPoint: prev[key]?.continuationPoint ?? null,
           loading: true,
           error: null,
+          diagnosticMessage: prev[key]?.diagnosticMessage ?? null,
         },
       }));
 
@@ -221,6 +236,7 @@ export function ExplorerView({
             continuationPoint: res.continuationPoint ?? null,
             loading: false,
             error: null,
+            diagnosticMessage: res.diagnosticMessage ?? null,
           },
         }));
       } catch (error) {
@@ -235,6 +251,7 @@ export function ExplorerView({
             continuationPoint: prev[key]?.continuationPoint ?? null,
             loading: false,
             error: msg,
+            diagnosticMessage: prev[key]?.diagnosticMessage ?? null,
           },
         }));
       }
@@ -244,6 +261,11 @@ export function ExplorerView({
 
   // Reset tree and load root when selectedSessionId changes
   useEffect(() => {
+    deepSearchAbortRef.current?.abort();
+    deepSearchAbortRef.current = null;
+    setDeepSearchRunning(false);
+    setDeepSearchProgress(null);
+
     setBranches({});
     setExpandedKeys({});
     setSelectedNode(null);
@@ -256,6 +278,38 @@ export function ExplorerView({
       void loadBranch(selectedSessionId, null);
     }
   }, [selectedSessionId, loadBranch]);
+
+  useEffect(() => {
+    return () => {
+      deepSearchAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Build hierarchical path maps for all loaded nodes (for Path column in Monitoring & Export)
+  const { nodePathById, nodeParentPathById } = useMemo(() => {
+    const pathMap = new Map<string, string>();
+    const parentMap = new Map<string, string>();
+    const visited = new Set<string>();
+
+    const walk = (parentKey: string, ancestorSegments: string[]) => {
+      const branch = branches[parentKey];
+      if (!branch) return;
+      for (const node of branch.nodes) {
+        if (visited.has(node.nodeId)) continue;
+        visited.add(node.nodeId);
+        const label = node.displayName || node.browseName || node.nodeId;
+        const fullSegments = [...ancestorSegments, label];
+        pathMap.set(node.nodeId, fullSegments.join(' / '));
+        parentMap.set(node.nodeId, ancestorSegments.join('/'));
+        if (branches[node.nodeId]) {
+          walk(node.nodeId, fullSegments);
+        }
+      }
+    };
+
+    walk(ROOT_KEY, []);
+    return { nodePathById: pathMap, nodeParentPathById: parentMap };
+  }, [branches]);
 
   const handleToggleExpand = (node: BrowseNode) => {
     if (!selectedSessionId || !node.hasChildren) return;
@@ -308,6 +362,11 @@ export function ExplorerView({
       onSelectSession(session.sessionId);
       return;
     }
+    deepSearchAbortRef.current?.abort();
+    deepSearchAbortRef.current = null;
+    setDeepSearchRunning(false);
+    setDeepSearchProgress(null);
+
     setBranches({});
     setExpandedKeys({});
     setSelectedNode(null);
@@ -368,7 +427,12 @@ export function ExplorerView({
     setSubscribingNode(true);
     setActionFeedback(null);
     try {
-      const { isRunning } = await onMonitorNode(session, node);
+      const tagPath =
+        nodePathById.get(node.nodeId) ||
+        node.displayName ||
+        node.browseName ||
+        node.nodeId;
+      const { isRunning } = await onMonitorNode(session, node, tagPath);
       setActionFeedback({
         type: 'ok',
         message: isRunning
@@ -418,6 +482,7 @@ export function ExplorerView({
           continuationPoint: null,
           loading: false,
           error: null,
+          diagnosticMessage: null,
         },
       }));
     }
@@ -445,9 +510,19 @@ export function ExplorerView({
         return;
       }
 
+      const parentPath =
+        nodePathById.get(node.nodeId) ||
+        node.displayName ||
+        node.browseName ||
+        node.nodeId;
+      const taggedChildren = tagChildren.map((child) => ({
+        ...child,
+        tagPath: `${parentPath} / ${child.displayName || child.browseName || child.nodeId}`,
+      }));
+
       const { addedCount, totalCount, isRunning } = await onMonitorNodesBatch(
         session,
-        tagChildren,
+        taggedChildren,
       );
       const suffix =
         addedCount < totalCount
@@ -484,10 +559,16 @@ export function ExplorerView({
     setBulkProgress(`Percorrendo subpastas de "${node.displayName || node.nodeId}"…`);
     setActionFeedback(null);
     try {
+      const rootPath =
+        nodePathById.get(node.nodeId) ||
+        node.displayName ||
+        node.browseName ||
+        node.nodeId;
       const result = await collectRecursiveMonitorableTags({
         fetcher: browseNodes,
         sessionId: session.sessionId,
         rootNode: node,
+        rootPath,
         maxTags: MAX_RECURSIVE_MONITOR_TAGS,
         maxDepth: MAX_RECURSIVE_MONITOR_DEPTH,
         onProgress: ({ visitedFolders, foundTags }) => {
@@ -607,10 +688,14 @@ export function ExplorerView({
     }
 
     try {
+      const rootParentPath = rootNode
+        ? (nodeParentPathById.get(rootNode.nodeId) ?? '')
+        : '';
       const result = await collectRecursiveTreeNodes({
         fetcher: browseNodes,
         sessionId: session.sessionId,
         rootNode,
+        rootParentPath,
         maxNodes: MAX_EXPORT_NODES,
         maxDepth: MAX_EXPORT_DEPTH,
         onProgress: ({ visitedFolders, collectedNodes }) => {
@@ -897,23 +982,170 @@ export function ExplorerView({
 
   const normalizedFilter = filterText.trim().toLowerCase();
 
+  // Recursive instant filter across ALL cached branches (including collapsed folders)
+  const filterAnalysis = useMemo(() => {
+    if (!normalizedFilter) {
+      return null;
+    }
+
+    const visibleIds = new Set<string>();
+    const directMatchIds = new Set<string>();
+    const autoExpandIds = new Set<string>();
+    const activeStack = new Set<string>();
+
+    const evaluateBranch = (parentKey: string): boolean => {
+      const branch = branches[parentKey];
+      if (!branch) return false;
+      let branchHasMatch = false;
+
+      for (const node of branch.nodes) {
+        if (activeStack.has(node.nodeId)) continue;
+        const text =
+          `${node.displayName} ${node.nodeId} ${node.browseName}`.toLowerCase();
+        const selfMatches = text.includes(normalizedFilter);
+
+        activeStack.add(node.nodeId);
+        const childMatched = branches[node.nodeId]
+          ? evaluateBranch(node.nodeId)
+          : false;
+        activeStack.delete(node.nodeId);
+
+        if (selfMatches) {
+          directMatchIds.add(node.nodeId);
+        }
+        if (childMatched) {
+          autoExpandIds.add(node.nodeId);
+        }
+        if (selfMatches || childMatched) {
+          visibleIds.add(node.nodeId);
+          branchHasMatch = true;
+        }
+      }
+
+      return branchHasMatch;
+    };
+
+    evaluateBranch(ROOT_KEY);
+
+    return {
+      visibleIds,
+      directMatchIds,
+      autoExpandIds,
+      matchCount: directMatchIds.size,
+    };
+  }, [branches, normalizedFilter]);
+
+  const handleCancelDeepSearch = useCallback(() => {
+    deepSearchAbortRef.current?.abort();
+  }, []);
+
+  const handleDeepSearch = useCallback(async () => {
+    if (!selectedSessionId || deepSearchRunning) return;
+    const term = filterText.trim();
+    if (!term) return;
+
+    const controller = new AbortController();
+    deepSearchAbortRef.current = controller;
+    setDeepSearchRunning(true);
+    setDeepSearchProgress('Buscando nos filhos (0 pastas)…');
+
+    const visited = new Set<string>();
+    const snapshot: Record<string, TreeBranchState> = { ...branchesRef.current };
+    const queue: { nodeId: string; depth: number }[] = [];
+
+    // Seed queue from root nodes
+    const rootNodes = snapshot[ROOT_KEY]?.nodes ?? [];
+    for (const node of rootNodes) {
+      if (isContainerNode(node) && !visited.has(node.nodeId)) {
+        visited.add(node.nodeId);
+        queue.push({ nodeId: node.nodeId, depth: 0 });
+      }
+    }
+
+    let fetchedFolders = 0;
+
+    try {
+      while (
+        queue.length > 0 &&
+        fetchedFolders < MAX_DEEP_SEARCH_FOLDERS &&
+        !controller.signal.aborted
+      ) {
+        const current = queue.shift()!;
+        const existing = snapshot[current.nodeId];
+
+        let children: BrowseNode[];
+        if (
+          existing &&
+          !existing.loading &&
+          !existing.error &&
+          existing.continuationPoint === null
+        ) {
+          children = existing.nodes;
+        } else {
+          fetchedFolders += 1;
+          setDeepSearchProgress(
+            `Buscando nos filhos… (${fetchedFolders} pasta${fetchedFolders === 1 ? '' : 's'})`,
+          );
+          try {
+            children = await browseAllDirectChildren(
+              browseNodes,
+              selectedSessionId,
+              current.nodeId,
+              controller.signal,
+            );
+          } catch {
+            continue;
+          }
+          if (controller.signal.aborted) break;
+
+          const nextBranch: TreeBranchState = {
+            nodes: children,
+            continuationPoint: null,
+            loading: false,
+            error: null,
+            diagnosticMessage: null,
+          };
+          snapshot[current.nodeId] = nextBranch;
+          setBranches((prev) => ({
+            ...prev,
+            [current.nodeId]: nextBranch,
+          }));
+        }
+
+        if (current.depth + 1 < MAX_DEEP_SEARCH_DEPTH) {
+          for (const child of children) {
+            if (isContainerNode(child) && !visited.has(child.nodeId)) {
+              visited.add(child.nodeId);
+              queue.push({ nodeId: child.nodeId, depth: current.depth + 1 });
+            }
+          }
+        }
+      }
+    } finally {
+      if (deepSearchAbortRef.current === controller) {
+        deepSearchAbortRef.current = null;
+        setDeepSearchRunning(false);
+        setDeepSearchProgress(null);
+      }
+    }
+  }, [selectedSessionId, deepSearchRunning, filterText]);
+
   const renderTreeLevel = (parentKey: string, depth: number) => {
     const branch = branches[parentKey];
     if (!branch) return null;
 
-    const visibleNodes = normalizedFilter
-      ? branch.nodes.filter((n) => {
-          const text =
-            `${n.displayName} ${n.nodeId} ${n.browseName}`.toLowerCase();
-          return text.includes(normalizedFilter) || expandedKeys[n.nodeId];
-        })
+    const visibleNodes = filterAnalysis
+      ? branch.nodes.filter((n) => filterAnalysis.visibleIds.has(n.nodeId))
       : branch.nodes;
 
     return (
       <>
         {visibleNodes.map((node) => {
           const Icon = getNodeIcon(node.nodeClass);
-          const isExpanded = Boolean(expandedKeys[node.nodeId]);
+          const isExpanded = Boolean(
+            expandedKeys[node.nodeId] ||
+              filterAnalysis?.autoExpandIds.has(node.nodeId),
+          );
           const isSelected = selectedNode?.nodeId === node.nodeId;
           const childBranch = branches[node.nodeId];
 
@@ -1058,7 +1290,10 @@ export function ExplorerView({
   };
 
   return (
-    <section aria-labelledby="explorer-heading">
+    <section
+      className="view-sticky-shell"
+      aria-labelledby="explorer-heading"
+    >
       <div className="view-header">
         <h1 id="explorer-heading" className="view-title">
           Servidores &amp; Explorer
@@ -1258,20 +1493,92 @@ export function ExplorerView({
           ) : (
             <>
               <div className="tree-toolbar">
-                <Search size={14} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
-                <label htmlFor="explorer-tree-filter" className="sr-only">
-                  Filtrar nós carregados
-                </label>
-                <input
-                  id="explorer-tree-filter"
-                  type="text"
-                  className="input"
-                  style={{ minHeight: 34, fontSize: 13 }}
-                  placeholder="Filtrar nós carregados por nome ou NodeId…"
-                  value={filterText}
-                  onChange={(e) => setFilterText(e.target.value)}
-                />
+                <div className="tree-search-input-wrap">
+                  <Search
+                    size={14}
+                    className="tree-search-icon"
+                    aria-hidden="true"
+                  />
+                  <label htmlFor="explorer-tree-filter" className="sr-only">
+                    Filtrar nós e filhos
+                  </label>
+                  <input
+                    id="explorer-tree-filter"
+                    type="text"
+                    className="input"
+                    style={{
+                      minHeight: 34,
+                      fontSize: 13,
+                      paddingLeft: 30,
+                      paddingRight: filterText ? 28 : 10,
+                    }}
+                    placeholder="Filtrar nós e filhos por nome ou NodeId…"
+                    value={filterText}
+                    onChange={(e) => setFilterText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && filterText.trim().length > 0) {
+                        e.preventDefault();
+                        void handleDeepSearch();
+                      }
+                    }}
+                  />
+                  {filterText && (
+                    <button
+                      type="button"
+                      className="input-clear-btn"
+                      aria-label="Limpar filtro"
+                      title="Limpar filtro"
+                      onClick={() => setFilterText('')}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {deepSearchRunning ? (
+                  <button
+                    type="button"
+                    className="btn btn--danger-ghost btn--sm"
+                    onClick={handleCancelDeepSearch}
+                  >
+                    <X size={13} aria-hidden="true" />
+                    <span>Cancelar</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={!filterText.trim() || rootBranch?.loading}
+                    onClick={() => void handleDeepSearch()}
+                    title="Percorre e carrega subpastas ainda não abertas para buscar o termo"
+                  >
+                    <Search size={13} aria-hidden="true" />
+                    <span>Buscar nos filhos</span>
+                  </button>
+                )}
               </div>
+
+              {(filterAnalysis || deepSearchProgress) && (
+                <div className="tree-filter-status" role="status" aria-live="polite">
+                  {deepSearchProgress ? (
+                    <span className="toolbar-inline" style={{ gap: 6 }}>
+                      <Loader2 size={12} className="spin" aria-hidden="true" />
+                      <span>{deepSearchProgress}</span>
+                    </span>
+                  ) : null}
+                  {filterAnalysis && (
+                    <span
+                      className="field-hint"
+                      data-testid="explorer-filter-count"
+                    >
+                      {filterAnalysis.matchCount}{' '}
+                      {filterAnalysis.matchCount === 1
+                        ? 'resultado encontrado'
+                        : 'resultados encontrados'}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {rootBranch?.loading && rootBranch.nodes.length === 0 ? (
                 <div className="empty-state" aria-busy="true">
@@ -1286,15 +1593,44 @@ export function ExplorerView({
                   </div>
                 </div>
               ) : rootBranch && rootBranch.nodes.length === 0 ? (
-                <div className="empty-state">
-                  <span className="empty-state-icon" aria-hidden="true">
-                    <FolderTree size={18} />
-                  </span>
-                  <h3 className="empty-state-title">Nenhum nó retornado na raiz</h3>
-                  <p className="empty-state-desc">
-                    O servidor não retornou nós filhos para este ponto de partida.
-                  </p>
-                </div>
+                rootBranch.diagnosticMessage ? (
+                  <div className="panel-body">
+                    <div
+                      className="notice-banner notice-banner--info"
+                      role="status"
+                      data-testid="explorer-diagnostic-notice"
+                    >
+                      <Info
+                        size={16}
+                        style={{ flexShrink: 0, marginTop: 2 }}
+                        aria-hidden="true"
+                      />
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <span>{rootBranch.diagnosticMessage}</span>
+                        <div>
+                          <button
+                            type="button"
+                            className="btn btn--primary btn--sm"
+                            onClick={onNavigateToAlarms}
+                          >
+                            <BellRing size={13} aria-hidden="true" />
+                            <span>Abrir Alarmes (A&amp;E)</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="empty-state">
+                    <span className="empty-state-icon" aria-hidden="true">
+                      <FolderTree size={18} />
+                    </span>
+                    <h3 className="empty-state-title">Nenhum nó retornado na raiz</h3>
+                    <p className="empty-state-desc">
+                      O servidor não retornou nós filhos para este ponto de partida.
+                    </p>
+                  </div>
+                )
               ) : (
                 <ul className="tree-list" role="tree" aria-label="Árvore de nós OPC">
                   {renderTreeLevel(ROOT_KEY, 0)}

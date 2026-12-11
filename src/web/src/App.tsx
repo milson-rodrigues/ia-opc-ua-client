@@ -23,6 +23,7 @@ import { SidebarNav } from './components/SidebarNav';
 import { TopBar } from './components/TopBar';
 import type {
   AlarmEvent,
+  AppLogEntry,
   BrowseNode,
   ConnectionCredentials,
   DiscoveredServer,
@@ -36,17 +37,40 @@ import type {
   TagValue,
   ThemeMode,
 } from './types/hub';
+import { DEFAULT_OPC_UA_PORTS } from './utils/formatters';
 import { isMonitorableTagNode } from './utils/treeTraversal';
 import { AlarmsView } from './views/AlarmsView';
 import { CertificatesView } from './views/CertificatesView';
 import { DcomAssistantView } from './views/DcomAssistantView';
 import { ExplorerView } from './views/ExplorerView';
+import { LogsView } from './views/LogsView';
 import { MonitoringView } from './views/MonitoringView';
-import { ScannerView } from './views/ScannerView';
+import {
+  ScannerView,
+  type ScannerPersistedState,
+} from './views/ScannerView';
 import { SystemDiagnosticsView } from './views/SystemDiagnosticsView';
 
 const THEME_STORAGE_KEY = 'ia-opc-client-theme';
 const MAX_ALARM_EVENTS = 2000;
+const MAX_LOG_ENTRIES = 1000;
+
+function mergeLogEntries(
+  existing: AppLogEntry[],
+  incoming: AppLogEntry[],
+): AppLogEntry[] {
+  const byId = new Map<number, AppLogEntry>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, item);
+  }
+  const merged = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  return merged.length > MAX_LOG_ENTRIES
+    ? merged.slice(merged.length - MAX_LOG_ENTRIES)
+    : merged;
+}
 
 function getInitialTheme(): ThemeMode {
   try {
@@ -112,12 +136,47 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   >({});
   const [realtimeStatus, setRealtimeStatus] =
     useState<RealtimeStatus>('disconnected');
+  const [appLogs, setAppLogs] = useState<AppLogEntry[]>([]);
+  const [currentLogFile, setCurrentLogFile] = useState('');
+  const [unreadLogErrors, setUnreadLogErrors] = useState(0);
 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [connectTargetServer, setConnectTargetServer] =
     useState<DiscoveredServer | null>(null);
   const [connectInitialCreds, setConnectInitialCreds] =
     useState<ConnectionCredentials | null>(null);
+
+  // Persisted Scanner state across tab switches
+  const [scannerState, setScannerState] = useState<ScannerPersistedState>(() => ({
+    targetHost: '',
+    selectedProtocols: { opcUa: true, opcDa: true, opcAe: true },
+    uaPortsInput: DEFAULT_OPC_UA_PORTS,
+    scanResult: null,
+    scanError: null,
+    protocolFilter: 'all',
+  }));
+
+  useEffect(() => {
+    if (!systemInfo) return;
+    setScannerState((prev) => ({
+      ...prev,
+      selectedProtocols: {
+        opcUa: systemInfo.protocols.opcUa.supported
+          ? prev.selectedProtocols.opcUa
+          : false,
+        opcDa: systemInfo.protocols.opcDa.supported
+          ? prev.selectedProtocols.opcDa
+          : false,
+        opcAe: systemInfo.protocols.opcAe.supported
+          ? prev.selectedProtocols.opcAe
+          : false,
+      },
+    }));
+  }, [
+    systemInfo?.protocols.opcUa.supported,
+    systemInfo?.protocols.opcDa.supported,
+    systemInfo?.protocols.opcAe.supported,
+  ]);
 
   const bootstrapStartedRef = useRef(false);
   const sessionsRef = useRef<ServerSession[]>(sessions);
@@ -126,6 +185,14 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   monitoredTagsRef.current = monitoredTags;
   const monitoringRunningRef = useRef<boolean>(monitoringRunning);
   monitoringRunningRef.current = monitoringRunning;
+  const activeSectionRef = useRef<NavSectionId>(activeSection);
+  activeSectionRef.current = activeSection;
+
+  useEffect(() => {
+    if (activeSection === 'logs') {
+      setUnreadLogErrors(0);
+    }
+  }, [activeSection]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -177,6 +244,28 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     },
     [],
   );
+
+  const handleIncomingLogEntry = useCallback((entry: AppLogEntry) => {
+    setAppLogs((prev) => mergeLogEntries(prev, [entry]));
+    if (entry.level === 'error' && activeSectionRef.current !== 'logs') {
+      setUnreadLogErrors((count) => count + 1);
+    }
+  }, []);
+
+  const handleReplaceLogs = useCallback(
+    (entries: AppLogEntry[], logFile: string) => {
+      setAppLogs((prev) => mergeLogEntries(prev, entries));
+      if (logFile) {
+        setCurrentLogFile(logFile);
+      }
+    },
+    [],
+  );
+
+  const handleClearLocalLogs = useCallback((clearEntry?: AppLogEntry) => {
+    setAppLogs(clearEntry ? [clearEntry] : []);
+    setUnreadLogErrors(0);
+  }, []);
 
   const mergeAlarmEvents = useCallback((incoming: AlarmEvent[]) => {
     if (incoming.length === 0) return;
@@ -286,6 +375,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
           void syncSystemInfoSilently();
         }
       },
+      onLogEntry: handleIncomingLogEntry,
       onStatusChanged: (status) => {
         if (!cancelled) {
           setRealtimeStatus(status);
@@ -299,7 +389,14 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       cancelled = true;
       void realtime.stop();
     };
-  }, [phase, applyTagValues, mergeAlarmEvents, upsertSession, syncSystemInfoSilently]);
+  }, [
+    phase,
+    applyTagValues,
+    mergeAlarmEvents,
+    upsertSession,
+    syncSystemInfoSilently,
+    handleIncomingLogEntry,
+  ]);
 
   const fetchHubTelemetry = useCallback(async () => {
     const info = await getSystemInfo();
@@ -481,13 +578,21 @@ export function App({ initialSection = 'scanner' }: AppProps) {
 
   const registerMonitoredBatch = async (
     session: ServerSession,
-    entries: { nodeId: string; displayName: string }[],
+    entries: { nodeId: string; displayName: string; tagPath?: string }[],
     samplingIntervalMs = 1000,
   ): Promise<{ addedCount: number; totalCount: number; isRunning: boolean }> => {
-    const uniqueByNodeId = new Map<string, string>();
+    const uniqueByNodeId = new Map<
+      string,
+      { displayName: string; tagPath: string }
+    >();
     for (const entry of entries) {
       if (!uniqueByNodeId.has(entry.nodeId)) {
-        uniqueByNodeId.set(entry.nodeId, entry.displayName || entry.nodeId);
+        const displayName = entry.displayName || entry.nodeId;
+        const tagPath =
+          entry.tagPath && entry.tagPath.trim().length > 0
+            ? entry.tagPath.trim()
+            : displayName;
+        uniqueByNodeId.set(entry.nodeId, { displayName, tagPath });
       }
     }
 
@@ -548,13 +653,14 @@ export function App({ initialSection = 'scanner' }: AppProps) {
 
     setMonitoredTags((prev) => {
       const byKey = new Map(prev.map((item) => [item.key, item]));
-      for (const [nodeId, displayName] of uniqueByNodeId.entries()) {
+      for (const [nodeId, meta] of uniqueByNodeId.entries()) {
         const key = makeTagKey(session.sessionId, nodeId);
         const existing = byKey.get(key);
         if (existing) {
           byKey.set(key, {
             ...existing,
-            displayName: displayName || existing.displayName,
+            displayName: meta.displayName || existing.displayName,
+            tagPath: meta.tagPath || existing.tagPath || meta.displayName,
             samplingIntervalMs,
             paused: !effectiveRunning,
           });
@@ -564,7 +670,8 @@ export function App({ initialSection = 'scanner' }: AppProps) {
             sessionId: session.sessionId,
             sessionDisplayName: session.displayName || session.endpointOrProgId,
             nodeId,
-            displayName,
+            displayName: meta.displayName,
+            tagPath: meta.tagPath,
             protocol: session.protocol,
             samplingIntervalMs,
             paused: !effectiveRunning,
@@ -599,6 +706,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   const handleMonitorNode = async (
     session: ServerSession,
     node: BrowseNode,
+    tagPath?: string,
   ): Promise<{ addedCount: number; totalCount: number; isRunning: boolean }> => {
     if (!isMonitorableTagNode(node)) {
       return {
@@ -609,14 +717,20 @@ export function App({ initialSection = 'scanner' }: AppProps) {
     }
     return registerMonitoredBatch(
       session,
-      [{ nodeId: node.nodeId, displayName: node.displayName || node.nodeId }],
+      [
+        {
+          nodeId: node.nodeId,
+          displayName: node.displayName || node.nodeId,
+          tagPath: tagPath || node.displayName || node.nodeId,
+        },
+      ],
       1000,
     );
   };
 
   const handleMonitorNodesBatch = async (
     session: ServerSession,
-    nodes: BrowseNode[],
+    nodes: (BrowseNode & { tagPath?: string })[],
   ) => {
     const leafNodes = nodes.filter(isMonitorableTagNode);
     return registerMonitoredBatch(
@@ -624,6 +738,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
       leafNodes.map((node) => ({
         nodeId: node.nodeId,
         displayName: node.displayName || node.nodeId,
+        tagPath: node.tagPath || node.displayName || node.nodeId,
       })),
       1000,
     );
@@ -636,7 +751,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
   ) => {
     return registerMonitoredBatch(
       session,
-      [{ nodeId, displayName: nodeId }],
+      [{ nodeId, displayName: nodeId, tagPath: nodeId }],
       samplingIntervalMs,
     );
   };
@@ -887,6 +1002,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
           sessionCount={sessions.length}
           monitoredCount={monitoredTags.length}
           alarmCount={alarms.length}
+          unreadLogErrorCount={unreadLogErrors}
           onSelectSection={setActiveSection}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
@@ -895,6 +1011,8 @@ export function App({ initialSection = 'scanner' }: AppProps) {
           {activeSection === 'scanner' && (
             <ScannerView
               systemInfo={systemInfo}
+              state={scannerState}
+              onStateChange={setScannerState}
               onRequestConnect={handleRequestConnect}
               onScanCompleted={handleScanCompleted}
             />
@@ -915,6 +1033,7 @@ export function App({ initialSection = 'scanner' }: AppProps) {
                 applyTagValues(values, { allowPaused: true })
               }
               onNavigateToMonitoring={() => setActiveSection('monitoring')}
+              onNavigateToAlarms={() => setActiveSection('alarms')}
             />
           )}
 
@@ -949,6 +1068,16 @@ export function App({ initialSection = 'scanner' }: AppProps) {
 
           {activeSection === 'dcom' && <DcomAssistantView />}
 
+          {activeSection === 'logs' && (
+            <LogsView
+              logs={appLogs}
+              logFilePath={currentLogFile}
+              realtimeStatus={realtimeStatus}
+              onReplaceLogs={handleReplaceLogs}
+              onClearLocalLogs={handleClearLocalLogs}
+            />
+          )}
+
           {activeSection === 'system' && (
             <SystemDiagnosticsView
               systemInfo={systemInfo}
@@ -969,6 +1098,10 @@ export function App({ initialSection = 'scanner' }: AppProps) {
         initialCredentials={connectInitialCreds}
         onClose={() => setConnectModalOpen(false)}
         onConnected={handleSessionConnected}
+        onOpenCertificates={() => {
+          setConnectModalOpen(false);
+          setActiveSection('certificates');
+        }}
       />
 
       <ShutdownDialog

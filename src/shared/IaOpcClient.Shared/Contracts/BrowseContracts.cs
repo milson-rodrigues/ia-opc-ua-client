@@ -67,4 +67,6 @@ public sealed record BrowseResponse
     public IReadOnlyList<BrowseNodeDto> Nodes { get; init; } = [];
 
     public string? ContinuationPoint { get; init; }
+
+    public string? DiagnosticMessage { get; init; }
 }

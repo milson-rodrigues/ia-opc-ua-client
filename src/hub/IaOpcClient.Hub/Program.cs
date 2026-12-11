@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IaOpcClient.Hub.Configuration;
@@ -7,6 +8,7 @@ using IaOpcClient.Hub.Hubs;
 using IaOpcClient.Hub.Security;
 using IaOpcClient.Hub.Services;
 using IaOpcClient.Shared.Paths;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.FileProviders;
 
 const string DevCorsPolicyName = "LocalViteDev";
@@ -19,6 +21,9 @@ var portablePaths = new PortablePaths(
     dataDirectoryOverride: launchOptions.DataDirectoryOverride);
 
 portablePaths.EnsureDirectoriesExist();
+
+var appLogStore = new AppLogStore(portablePaths);
+builder.Logging.AddProvider(new AppLogLoggerProvider(appLogStore));
 
 if (!builder.Environment.IsEnvironment("Testing"))
 {
@@ -48,6 +53,7 @@ builder.Services.AddSignalR().AddJsonProtocol(options =>
 
 builder.Services.AddSingleton(launchOptions);
 builder.Services.AddSingleton(portablePaths);
+builder.Services.AddSingleton(appLogStore);
 builder.Services.AddSingleton<SessionTokenService>();
 builder.Services.AddSingleton<WorkerClassicHost>();
 builder.Services.AddSingleton<IWorkerClassicHost>(sp => sp.GetRequiredService<WorkerClassicHost>());
@@ -76,6 +82,7 @@ if (builder.Environment.IsDevelopment())
 }
 
 var app = builder.Build();
+appLogStore.AttachHubContext(app.Services.GetRequiredService<IHubContext<OpcRealtimeHub>>());
 
 app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseMiddleware<LoopbackAndHostValidationMiddleware>();
@@ -132,6 +139,39 @@ app.MapPost("/api/auth/session", async (HttpContext context, SessionTokenService
 
 app.MapGet("/api/system/info", (SystemInfoService systemInfoService) =>
     Results.Ok(systemInfoService.GetSystemInfo()));
+
+app.MapGet("/api/logs", (
+    string? level,
+    string? source,
+    string? search,
+    int? limit,
+    AppLogStore logStore) =>
+{
+    var result = logStore.GetLogs(level, source, search, limit);
+    return Results.Ok(result);
+});
+
+app.MapPost("/api/logs/clear", (AppLogStore logStore) =>
+{
+    var clearEntry = logStore.Clear();
+    return Results.Ok(new
+    {
+        cleared = true,
+        totalBuffered = 1,
+        entry = clearEntry
+    });
+});
+
+app.MapGet("/api/logs/download", (
+    string? level,
+    string? source,
+    string? search,
+    AppLogStore logStore) =>
+{
+    var content = logStore.FormatLogsForDownload(level, source, search);
+    var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(content);
+    return Results.File(bytes, "text/plain; charset=utf-8", "ia-opc-client-logs.log");
+});
 
 app.MapPost("/api/system/shutdown", (IHostApplicationLifetime lifetime, ILoggerFactory loggerFactory) =>
 {

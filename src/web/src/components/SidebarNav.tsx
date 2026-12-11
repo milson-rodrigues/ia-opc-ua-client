@@ -5,6 +5,7 @@ import {
   Cpu,
   FolderTree,
   Radar,
+  ScrollText,
   ShieldCheck,
   Wrench,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ interface SidebarNavProps {
   sessionCount?: number;
   monitoredCount?: number;
   alarmCount?: number;
+  unreadLogErrorCount?: number;
   onSelectSection: (section: NavSectionId) => void;
   onCloseMobile: () => void;
 }
@@ -47,6 +49,7 @@ const NAV_GROUPS: NavGroupDefinition[] = [
     items: [
       { id: 'certificates', label: 'Certificados', icon: ShieldCheck },
       { id: 'dcom', label: 'DCOM', icon: Wrench },
+      { id: 'logs', label: 'Logs', icon: ScrollText },
       { id: 'system', label: 'Diagnóstico', icon: Cpu },
     ],
   },
@@ -61,6 +64,7 @@ export function SidebarNav({
   sessionCount = 0,
   monitoredCount = 0,
   alarmCount = 0,
+  unreadLogErrorCount = 0,
   onSelectSection,
   onCloseMobile,
 }: SidebarNavProps) {
@@ -134,9 +138,18 @@ export function SidebarNav({
         return {
           text: String(alarmCount),
           live: true,
+          danger: false,
           title: `${alarmCount} evento(s) recebidos`,
         };
       }
+    }
+    if (item.id === 'logs' && unreadLogErrorCount > 0 && activeSection !== 'logs') {
+      return {
+        text: unreadLogErrorCount > 99 ? '99+' : String(unreadLogErrorCount),
+        live: false,
+        danger: true,
+        title: `${unreadLogErrorCount} erro(s) novo(s) nos logs`,
+      };
     }
     return null;
   };
@@ -194,7 +207,11 @@ export function SidebarNav({
                         {badge && (
                           <span
                             className={`nav-item-badge ${
-                              badge.live ? 'nav-item-badge--live' : ''
+                              badge.live
+                                ? 'nav-item-badge--live'
+                                : 'danger' in badge && badge.danger
+                                  ? 'nav-item-badge--danger'
+                                  : ''
                             }`}
                             title={badge.title}
                           >

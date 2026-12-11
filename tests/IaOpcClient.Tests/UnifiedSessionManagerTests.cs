@@ -123,6 +123,85 @@ public sealed class UnifiedSessionManagerTests
         }
     }
 
+    [Fact]
+    public async Task AeBrowseAreas_WhenServerReturnsENotImpl_ReturnsEmptyNodesWithFriendlyDiagnostic()
+    {
+        var tempDataDir = Path.Combine(Path.GetTempPath(), "iaopc-ae-browse-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var paths = new PortablePaths(baseDirectory: tempDataDir, dataDirectoryOverride: tempDataDir);
+            using var certService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance);
+            var hubContext = new RecordingHubContext();
+            await using var uaEngine = new OpcUaEngine(certService, hubContext, NullLogger<OpcUaEngine>.Instance);
+            var workerHost = new StubWorkerClassicHost();
+
+            await using var manager = new UnifiedSessionManager(
+                uaEngine,
+                workerHost,
+                hubContext,
+                NullLogger<UnifiedSessionManager>.Instance);
+
+            var aeSession = new ServerSessionDto
+            {
+                SessionId = "ae-matrikon-1",
+                DisplayName = "Matrikon.OPC.Simulation.1",
+                Protocol = OpcProtocol.OpcAe,
+                Host = "127.0.0.1",
+                EndpointOrProgId = "Matrikon.OPC.Simulation.1",
+                State = ServerSessionState.Connected,
+                ConnectedAtUtc = DateTimeOffset.UtcNow
+            };
+
+            await workerHost.EmitNotificationAsync(
+                WorkerNotification.Create(WorkerNotificationMethods.SessionState, aeSession));
+
+            // Case 1: Worker returns graceful BrowseResponse with empty nodes and DiagnosticMessage
+            workerHost.NextAeBrowseResponse = WorkerResponse.Success(
+                "1",
+                new BrowseResponse
+                {
+                    SessionId = "ae-matrikon-1",
+                    ParentNodeId = null,
+                    Nodes = [],
+                    DiagnosticMessage = UnifiedSessionManager.AeAreaBrowserNotImplementedMessage
+                });
+
+            var graceful = await manager.BrowseAsync(new BrowseRequest { SessionId = "ae-matrikon-1" });
+            Assert.Equal("ae-matrikon-1", graceful.SessionId);
+            Assert.Empty(graceful.Nodes);
+            Assert.False(string.IsNullOrWhiteSpace(graceful.DiagnosticMessage));
+            Assert.Contains("Alarmes (A&E)", graceful.DiagnosticMessage, StringComparison.Ordinal);
+
+            // Case 2: Defense-in-depth when worker returns raw E_NOTIMPL / NotImplementedException error
+            workerHost.NextAeBrowseResponse = WorkerResponse.Failure(
+                "2",
+                -32603,
+                "Erro COM/DCOM ao executar 'ae.browseAreas': The method or operation is not implemented.",
+                "COM_0x80004001 / E_NOTIMPL");
+
+            var fallback = await manager.BrowseAsync(new BrowseRequest { SessionId = "ae-matrikon-1" });
+            Assert.Equal("ae-matrikon-1", fallback.SessionId);
+            Assert.Empty(fallback.Nodes);
+            Assert.False(string.IsNullOrWhiteSpace(fallback.DiagnosticMessage));
+            Assert.Contains("CreateAreaBrowser", fallback.DiagnosticMessage, StringComparison.Ordinal);
+            Assert.Contains("Alarmes (A&E)", fallback.DiagnosticMessage, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDataDir))
+            {
+                try
+                {
+                    Directory.Delete(tempDataDir, recursive: true);
+                }
+                catch (IOException)
+                {
+                    // Best-effort temp cleanup.
+                }
+            }
+        }
+    }
+
     private sealed class StubWorkerClassicHost : IWorkerClassicHost
     {
         public bool IsAvailable => true;
@@ -164,8 +243,12 @@ public sealed class UnifiedSessionManagerTests
             throw new NotImplementedException();
         public Task<WorkerResponse> AeDisconnectAsync(string sessionId, CancellationToken cancellationToken = default) =>
             Task.FromResult(WorkerResponse.Success("1", new { disconnected = true }));
+        public WorkerResponse? NextAeBrowseResponse { get; set; }
+
         public Task<WorkerResponse> AeBrowseAreasAsync(BrowseRequest request, CancellationToken cancellationToken = default) =>
-            throw new NotImplementedException();
+            NextAeBrowseResponse is not null
+                ? Task.FromResult(NextAeBrowseResponse)
+                : throw new NotImplementedException();
         public Task<WorkerResponse> AeSubscribeAsync(SubscribeAlarmsRequest request, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
         public Task<WorkerResponse> AeUnsubscribeAsync(string sessionId, CancellationToken cancellationToken = default) =>

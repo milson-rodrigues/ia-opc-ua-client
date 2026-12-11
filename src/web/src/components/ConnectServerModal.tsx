@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Eye,
@@ -10,7 +10,11 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { connectSession, HubApiError } from '../api/hubClient';
+import {
+  connectSession,
+  HubApiError,
+  updateCertificateTrust,
+} from '../api/hubClient';
 import type {
   ConnectionCredentials,
   DiscoveredServer,
@@ -22,10 +26,7 @@ import type {
   ServerSession,
   SystemInfo,
 } from '../types/hub';
-import {
-  formatSecurityMode,
-  PROTOCOL_META,
-} from '../utils/protocolMeta';
+import { formatSecurityMode, PROTOCOL_META } from '../utils/protocolMeta';
 
 export interface ConnectServerModalProps {
   open: boolean;
@@ -34,6 +35,7 @@ export interface ConnectServerModalProps {
   initialCredentials?: ConnectionCredentials | null;
   onClose: () => void;
   onConnected: (session: ServerSession) => void;
+  onOpenCertificates?: () => void;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -45,6 +47,87 @@ const SECURITY_POLICIES = [
   'Aes128_Sha256_RsaOaep',
   'Aes256_Sha256_RsaPss',
 ];
+
+const THUMBPRINT_RE =
+  /thumbprint[\s:=#([{-]*([0-9a-fA-F]{2}(?:[:\s-]?[0-9a-fA-F]{2}){15,31})/i;
+
+interface UntrustedCertificatePrompt {
+  thumbprint: string | null;
+}
+
+function getSecurityModeRank(mode: OpcUaSecurityMode): number {
+  switch (mode) {
+    case 'signAndEncrypt':
+      return 2;
+    case 'sign':
+      return 1;
+    case 'none':
+    default:
+      return 0;
+  }
+}
+
+export function selectBestEndpointIndex(endpoints: OpcUaEndpointInfo[]): number {
+  if (endpoints.length === 0) return 0;
+  let bestIndex = 0;
+  for (let i = 1; i < endpoints.length; i += 1) {
+    const candidate = endpoints[i];
+    const current = endpoints[bestIndex];
+    if (
+      candidate.securityLevel > current.securityLevel ||
+      (candidate.securityLevel === current.securityLevel &&
+        getSecurityModeRank(candidate.securityMode) >
+          getSecurityModeRank(current.securityMode))
+    ) {
+      bestIndex = i;
+    }
+  }
+  return bestIndex;
+}
+
+export function formatDiscoveredEndpointOption(
+  ep: OpcUaEndpointInfo,
+  isRecommended: boolean,
+): string {
+  const modeLabel = formatSecurityMode(ep.securityMode);
+  const policyLabel = ep.securityPolicyName || 'None';
+  const tag =
+    ep.securityMode === 'none'
+      ? '(Sem criptografia)'
+      : isRecommended
+        ? '(Recomendado)'
+        : `(Nível ${ep.securityLevel})`;
+  return `${modeLabel} · ${policyLabel} ${tag} — ${ep.endpointUrl}`;
+}
+
+export function extractUntrustedCertificateError(
+  message: string,
+  errorCode?: string | null,
+): UntrustedCertificatePrompt | null {
+  const lowerMsg = message.toLowerCase();
+  const match = THUMBPRINT_RE.exec(message);
+  const thumbprint = match
+    ? match[1].replace(/[:\s-]/g, '').toUpperCase()
+    : null;
+
+  const isCodeMatch =
+    errorCode?.toLowerCase() === 'opcua_certificate_untrusted' ||
+    lowerMsg.includes('opcua_certificate_untrusted');
+
+  const isTextMatch =
+    lowerMsg.includes('não está na lista de confiáveis') ||
+    lowerMsg.includes('nao esta na lista de confiaveis') ||
+    lowerMsg.includes('certificado não confiável') ||
+    lowerMsg.includes('certificado nao confiavel') ||
+    (thumbprint !== null &&
+      (lowerMsg.includes('untrusted') || lowerMsg.includes('rejeitad')));
+
+  if (!isCodeMatch && !isTextMatch) {
+    return null;
+  }
+
+  return { thumbprint };
+}
 
 function getDefaultAuthMode(
   protocol: ProtocolKey,
@@ -72,10 +155,12 @@ export function ConnectServerModal({
   initialCredentials,
   onClose,
   onConnected,
+  onOpenCertificates,
 }: ConnectServerModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const firstInputRef = useRef<HTMLInputElement | null>(null);
   const previousActiveRef = useRef<HTMLElement | null>(null);
+  const lastRequestRef = useRef<ServerConnectionRequest | null>(null);
 
   const [protocol, setProtocol] = useState<ProtocolKey>('opcUa');
   const [displayName, setDisplayName] = useState('');
@@ -85,6 +170,7 @@ export function ConnectServerModal({
   const [selectedEndpointIdx, setSelectedEndpointIdx] = useState<number>(0);
   const [securityMode, setSecurityMode] = useState<OpcUaSecurityMode>('none');
   const [securityPolicy, setSecurityPolicy] = useState<string>('None');
+  const [securityFromEndpoint, setSecurityFromEndpoint] = useState(false);
   const [authMode, setAuthMode] = useState<OpcAuthMode>('anonymous');
   const [username, setUsername] = useState('');
   const [domain, setDomain] = useState('');
@@ -94,7 +180,19 @@ export function ConnectServerModal({
     useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [trustingAndConnecting, setTrustingAndConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [untrustedCert, setUntrustedCert] =
+    useState<UntrustedCertificatePrompt | null>(null);
+
+  const discoveredEndpoints = useMemo(
+    () => (server?.protocol === 'opcUa' ? server.endpoints ?? [] : []),
+    [server],
+  );
+  const recommendedEndpointIndex = useMemo(
+    () => selectBestEndpointIndex(discoveredEndpoints),
+    [discoveredEndpoints],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -104,18 +202,8 @@ export function ConnectServerModal({
     );
 
     if (server) {
-      const endpoints = server.endpoints ?? [];
-      // Prefer highest securityLevel endpoint if available
-      let bestIndex = 0;
-      if (endpoints.length > 0) {
-        let maxLevel = -1;
-        endpoints.forEach((ep, idx) => {
-          if (ep.securityLevel > maxLevel) {
-            maxLevel = ep.securityLevel;
-            bestIndex = idx;
-          }
-        });
-      }
+      const endpoints = server.protocol === 'opcUa' ? server.endpoints ?? [] : [];
+      const bestIndex = selectBestEndpointIndex(endpoints);
       const chosenEp = endpoints[bestIndex];
       setProtocol(server.protocol);
       setDisplayName(server.name || server.endpointOrProgId);
@@ -127,6 +215,7 @@ export function ConnectServerModal({
       setSecurityPolicy(
         chosenEp?.securityPolicyName || chosenEp?.securityPolicyUri || 'None',
       );
+      setSecurityFromEndpoint(Boolean(chosenEp));
       setAuthMode(
         getDefaultAuthMode(
           server.protocol,
@@ -143,6 +232,7 @@ export function ConnectServerModal({
       setSelectedEndpointIdx(0);
       setSecurityMode('none');
       setSecurityPolicy('None');
+      setSecurityFromEndpoint(false);
       setAuthMode(hasInitialCreds ? 'userName' : 'anonymous');
     }
 
@@ -153,7 +243,10 @@ export function ConnectServerModal({
     // Safe default: always false unless operator explicitly opts in
     setAutoAcceptUntrustedCertificate(false);
     setErrorMsg(null);
+    setUntrustedCert(null);
     setSubmitting(false);
+    setTrustingAndConnecting(false);
+    lastRequestRef.current = null;
   }, [open, server, initialCredentials]);
 
   useEffect(() => {
@@ -177,15 +270,11 @@ export function ConnectServerModal({
     };
   }, [open]);
 
+  // Keep Tab focus trap inside modal; intentionally do NOT close on Escape
   useEffect(() => {
     if (!open) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submitting) {
-        onClose();
-        return;
-      }
-
       if (event.key === 'Tab') {
         const dialog = dialogRef.current;
         if (!dialog) return;
@@ -216,16 +305,17 @@ export function ConnectServerModal({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, submitting, onClose]);
+  }, [open]);
 
   if (!open) {
     return null;
   }
 
-  const discoveredEndpoints = server?.protocol === 'opcUa' ? server.endpoints : [];
+  const busy = submitting || trustingAndConnecting;
 
   const handleProtocolChange = (nextProto: ProtocolKey) => {
     setProtocol(nextProto);
+    setSecurityFromEndpoint(false);
     setAuthMode(
       nextProto === 'opcUa'
         ? username.trim()
@@ -236,6 +326,7 @@ export function ConnectServerModal({
           : 'windowsDefault',
     );
     setErrorMsg(null);
+    setUntrustedCert(null);
   };
 
   const handleEndpointSelect = (idx: number) => {
@@ -245,15 +336,15 @@ export function ConnectServerModal({
     setEndpointOrProgId(ep.endpointUrl);
     setSecurityMode(ep.securityMode);
     setSecurityPolicy(ep.securityPolicyName || ep.securityPolicyUri || 'None');
+    setSecurityFromEndpoint(true);
+    setErrorMsg(null);
+    setUntrustedCert(null);
   };
 
   const needsCredentials =
     authMode === 'userName' || authMode === 'windowsCredentials';
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setErrorMsg(null);
-
+  const buildConnectionRequest = (): ServerConnectionRequest | null => {
     const trimmedEndpoint = endpointOrProgId.trim();
     const trimmedHost = host.trim();
 
@@ -263,17 +354,17 @@ export function ConnectServerModal({
           ? 'Informe a URL do Endpoint OPC UA (ex.: opc.tcp://192.168.10.50:4840).'
           : 'Informe o ProgID do servidor OPC Classic (ex.: Matrikon.OPC.Simulation.1).',
       );
-      return;
+      return null;
     }
 
     if (protocol !== 'opcUa' && !trimmedHost) {
       setErrorMsg('Informe o IP ou Hostname do servidor OPC Classic.');
-      return;
+      return null;
     }
 
     if (needsCredentials && !username.trim()) {
       setErrorMsg('Informe o usuário para o modo de autenticação selecionado.');
-      return;
+      return null;
     }
 
     let derivedHost = trimmedHost;
@@ -285,7 +376,7 @@ export function ConnectServerModal({
       }
     }
 
-    const request: ServerConnectionRequest = {
+    return {
       displayName: displayName.trim() || trimmedEndpoint,
       protocol,
       host: derivedHost,
@@ -310,26 +401,74 @@ export function ConnectServerModal({
           }
         : {}),
     };
+  };
+
+  const executeConnect = async (request: ServerConnectionRequest) => {
+    lastRequestRef.current = request;
+    const session = await connectSession(request);
+    if (session.state === 'faulted') {
+      const hint = session.diagnosticHint ? ` — ${session.diagnosticHint}` : '';
+      const fullError =
+        (session.lastError ?? 'Falha ao conectar ao servidor OPC.') + hint;
+      setErrorMsg(fullError);
+      setUntrustedCert(extractUntrustedCertificateError(fullError, null));
+      return;
+    }
+    setUntrustedCert(null);
+    onConnected(session);
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setErrorMsg(null);
+    setUntrustedCert(null);
+
+    const request = buildConnectionRequest();
+    if (!request) {
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const session = await connectSession(request);
-      if (session.state === 'faulted') {
-        const hint = session.diagnosticHint ? ` — ${session.diagnosticHint}` : '';
-        setErrorMsg(
-          (session.lastError ?? 'Falha ao conectar ao servidor OPC.') + hint,
-        );
-        return;
-      }
-      onConnected(session);
+      await executeConnect(request);
     } catch (error) {
       if (error instanceof HubApiError) {
-        setErrorMsg(error.detail ?? error.message);
+        const msg = error.detail ?? error.message;
+        setErrorMsg(msg);
+        setUntrustedCert(extractUntrustedCertificateError(msg, error.code));
       } else {
         setErrorMsg('Erro inesperado ao solicitar conexão com o servidor OPC.');
+        setUntrustedCert(null);
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleTrustAndReconnect = async () => {
+    const thumbprint = untrustedCert?.thumbprint;
+    if (!thumbprint) return;
+
+    const request = lastRequestRef.current ?? buildConnectionRequest();
+    if (!request) return;
+
+    setTrustingAndConnecting(true);
+    setErrorMsg(null);
+    try {
+      await updateCertificateTrust({ thumbprint, action: 'trust' });
+      await executeConnect(request);
+    } catch (error) {
+      if (error instanceof HubApiError) {
+        const msg = error.detail ?? error.message;
+        setErrorMsg(msg);
+        setUntrustedCert(extractUntrustedCertificateError(msg, error.code));
+      } else {
+        setErrorMsg(
+          'Falha ao aprovar certificado na PKI e reconectar ao servidor OPC.',
+        );
+      }
+    } finally {
+      setTrustingAndConnecting(false);
     }
   };
 
@@ -339,10 +478,12 @@ export function ConnectServerModal({
     <div
       className="modal-backdrop"
       role="presentation"
+      data-testid="connect-modal-backdrop"
       onClick={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
-          onClose();
-        }
+        event.stopPropagation();
+      }}
+      onMouseDown={(event) => {
+        event.stopPropagation();
       }}
     >
       <div
@@ -378,14 +519,14 @@ export function ConnectServerModal({
             type="button"
             className="btn btn--icon btn--sm"
             onClick={onClose}
-            disabled={submitting}
+            disabled={busy}
             aria-label="Fechar diálogo de conexão"
           >
             <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate className="modal-form">
+        <form onSubmit={(e) => void handleSubmit(e)} noValidate className="modal-form">
           <div className="form-grid">
             {!server && (
               <div className="field col-4">
@@ -397,7 +538,7 @@ export function ConnectServerModal({
                   className="input"
                   value={protocol}
                   onChange={(e) => handleProtocolChange(e.target.value as ProtocolKey)}
-                  disabled={submitting}
+                  disabled={busy}
                 >
                   <option value="opcUa" disabled={!systemInfo.protocols.opcUa.supported}>
                     OPC UA (TCP)
@@ -424,7 +565,7 @@ export function ConnectServerModal({
                 placeholder="Ex.: PLC Linha 01"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                disabled={submitting}
+                disabled={busy}
               />
             </div>
 
@@ -439,25 +580,39 @@ export function ConnectServerModal({
                 placeholder="Ex.: 192.168.10.50"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                disabled={submitting}
+                disabled={busy}
               />
             </div>
 
             {protocol === 'opcUa' && discoveredEndpoints.length > 0 && (
               <div className="field col-12">
                 <label htmlFor="conn-ua-endpoint-select" className="field-label">
-                  Endpoint &amp; Política de Segurança descobertos
+                  <span>Endpoint &amp; Política descobertos pelo servidor</span>
                 </label>
+                <div
+                  className="field-detected-hint"
+                  data-testid="discovered-endpoints-summary"
+                >
+                  {discoveredEndpoints.length === 1
+                    ? 'Descoberto 1 endpoint neste servidor — Modo e Política preenchidos automaticamente.'
+                    : `Descobertos ${discoveredEndpoints.length} endpoints neste servidor — selecione um abaixo para preencher Modo e Política automaticamente.`}
+                </div>
                 <select
                   id="conn-ua-endpoint-select"
                   className="input input--mono"
                   value={selectedEndpointIdx}
                   onChange={(e) => handleEndpointSelect(Number(e.target.value))}
-                  disabled={submitting}
+                  disabled={busy}
                 >
                   {discoveredEndpoints.map((ep, idx) => (
-                    <option key={`${ep.endpointUrl}-${ep.securityMode}-${ep.securityPolicyName}-${idx}`} value={idx}>
-                      {ep.endpointUrl} · {formatSecurityMode(ep.securityMode)} / {ep.securityPolicyName || 'None'} (Nível {ep.securityLevel})
+                    <option
+                      key={`${ep.endpointUrl}-${ep.securityMode}-${ep.securityPolicyName}-${idx}`}
+                      value={idx}
+                    >
+                      {formatDiscoveredEndpointOption(
+                        ep,
+                        idx === recommendedEndpointIndex,
+                      )}
                     </option>
                   ))}
                 </select>
@@ -479,7 +634,7 @@ export function ConnectServerModal({
                 }
                 value={endpointOrProgId}
                 onChange={(e) => setEndpointOrProgId(e.target.value)}
-                disabled={submitting}
+                disabled={busy}
               />
             </div>
 
@@ -495,7 +650,7 @@ export function ConnectServerModal({
                   placeholder="{F8582CF2-88FB-11D0-...}"
                   value={clsid}
                   onChange={(e) => setClsid(e.target.value)}
-                  disabled={submitting}
+                  disabled={busy}
                 />
               </div>
             )}
@@ -504,16 +659,20 @@ export function ConnectServerModal({
               <>
                 <div className="field col-6">
                   <label htmlFor="conn-security-mode" className="field-label">
-                    Modo de Segurança UA
+                    <span>Modo de Segurança UA</span>
+                    {securityFromEndpoint && discoveredEndpoints.length > 0 && (
+                      <span className="field-hint">Do endpoint</span>
+                    )}
                   </label>
                   <select
                     id="conn-security-mode"
                     className="input"
                     value={securityMode}
-                    onChange={(e) =>
-                      setSecurityMode(e.target.value as OpcUaSecurityMode)
-                    }
-                    disabled={submitting}
+                    onChange={(e) => {
+                      setSecurityMode(e.target.value as OpcUaSecurityMode);
+                      setSecurityFromEndpoint(false);
+                    }}
+                    disabled={busy}
                   >
                     <option value="none">None (Sem criptografia)</option>
                     <option value="sign">Sign (Assinado)</option>
@@ -525,14 +684,20 @@ export function ConnectServerModal({
 
                 <div className="field col-6">
                   <label htmlFor="conn-security-policy" className="field-label">
-                    Política de Segurança UA
+                    <span>Política de Segurança UA</span>
+                    {securityFromEndpoint && discoveredEndpoints.length > 0 && (
+                      <span className="field-hint">Do endpoint</span>
+                    )}
                   </label>
                   <select
                     id="conn-security-policy"
                     className="input input--mono"
                     value={securityPolicy}
-                    onChange={(e) => setSecurityPolicy(e.target.value)}
-                    disabled={submitting}
+                    onChange={(e) => {
+                      setSecurityPolicy(e.target.value);
+                      setSecurityFromEndpoint(false);
+                    }}
+                    disabled={busy}
                   >
                     {!SECURITY_POLICIES.includes(securityPolicy) && (
                       <option value={securityPolicy}>{securityPolicy}</option>
@@ -556,7 +721,7 @@ export function ConnectServerModal({
                 className="input"
                 value={authMode}
                 onChange={(e) => setAuthMode(e.target.value as OpcAuthMode)}
-                disabled={submitting}
+                disabled={busy}
               >
                 {protocol === 'opcUa' ? (
                   <>
@@ -606,7 +771,7 @@ export function ConnectServerModal({
                     placeholder="Ex.: opc_operator"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    disabled={submitting}
+                    disabled={busy}
                   />
                 </div>
 
@@ -623,7 +788,7 @@ export function ConnectServerModal({
                     placeholder="Ex.: PLANTA01 ou ."
                     value={domain}
                     onChange={(e) => setDomain(e.target.value)}
-                    disabled={submitting}
+                    disabled={busy}
                   />
                 </div>
 
@@ -640,7 +805,7 @@ export function ConnectServerModal({
                       placeholder="Senha"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      disabled={submitting}
+                      disabled={busy}
                     />
                     <button
                       type="button"
@@ -669,7 +834,7 @@ export function ConnectServerModal({
                     onChange={(e) =>
                       setAutoAcceptUntrustedCertificate(e.target.checked)
                     }
-                    disabled={submitting}
+                    disabled={busy}
                   />
                   <div>
                     <div className="checkbox-row-title">
@@ -727,7 +892,42 @@ export function ConnectServerModal({
                 style={{ flexShrink: 0, marginTop: 1 }}
                 aria-hidden="true"
               />
-              <span>{errorMsg}</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+                <span>{errorMsg}</span>
+                {untrustedCert && (
+                  <div className="toolbar-inline">
+                    {untrustedCert.thumbprint && (
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--sm"
+                        disabled={busy}
+                        onClick={() => void handleTrustAndReconnect()}
+                      >
+                        {trustingAndConnecting ? (
+                          <Loader2 size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <ShieldCheck size={14} aria-hidden="true" />
+                        )}
+                        <span>
+                          {trustingAndConnecting
+                            ? 'Aprovando e conectando…'
+                            : 'Confiar neste certificado (PKI) e conectar'}
+                        </span>
+                      </button>
+                    )}
+                    {onOpenCertificates && (
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={busy}
+                        onClick={onOpenCertificates}
+                      >
+                        <span>Abrir Certificados (PKI)</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -736,14 +936,14 @@ export function ConnectServerModal({
               type="button"
               className="btn"
               onClick={onClose}
-              disabled={submitting}
+              disabled={busy}
             >
               Cancelar
             </button>
             <button
               type="submit"
               className="btn btn--primary"
-              disabled={submitting}
+              disabled={busy}
             >
               {submitting ? (
                 <Loader2 size={15} className="spin" aria-hidden="true" />

@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  useMemo,
+  useState,
+  type Dispatch,
+  type FormEvent,
+  type SetStateAction,
+} from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -31,16 +37,27 @@ import {
 import { formatSecurityMode, PROTOCOL_META } from '../utils/protocolMeta';
 import { mergeUaPorts, parseScanTarget } from '../utils/scanTarget';
 
+export type ScannerProtocolFilter = 'all' | ProtocolKey;
+
+export interface ScannerPersistedState {
+  targetHost: string;
+  selectedProtocols: Record<ProtocolKey, boolean>;
+  uaPortsInput: string;
+  scanResult: IpScanResponse | null;
+  scanError: string | null;
+  protocolFilter: ScannerProtocolFilter;
+}
+
 interface ScannerViewProps {
   systemInfo: SystemInfo;
+  state: ScannerPersistedState;
+  onStateChange: Dispatch<SetStateAction<ScannerPersistedState>>;
   onRequestConnect: (
     server: DiscoveredServer | null,
     credentials: ConnectionCredentials | null,
   ) => void;
   onScanCompleted?: (protocols: ProtocolKey[]) => void;
 }
-
-type ProtocolFilter = 'all' | ProtocolKey;
 
 function isAccessDeniedDiagnostic(result: ProtocolScanResult): boolean {
   const haystack = `${result.errorCode ?? ''} ${result.diagnosticMessage ?? ''}`.toLowerCase();
@@ -56,18 +73,19 @@ function isAccessDeniedDiagnostic(result: ProtocolScanResult): boolean {
 
 export function ScannerView({
   systemInfo,
+  state,
+  onStateChange,
   onRequestConnect,
   onScanCompleted,
 }: ScannerViewProps) {
-  const [targetHost, setTargetHost] = useState('');
-  const [selectedProtocols, setSelectedProtocols] = useState<
-    Record<ProtocolKey, boolean>
-  >({
-    opcUa: systemInfo.protocols.opcUa.supported,
-    opcDa: systemInfo.protocols.opcDa.supported,
-    opcAe: systemInfo.protocols.opcAe.supported,
-  });
-  const [uaPortsInput, setUaPortsInput] = useState(DEFAULT_OPC_UA_PORTS);
+  const {
+    targetHost,
+    selectedProtocols,
+    uaPortsInput,
+    scanResult,
+    scanError,
+    protocolFilter,
+  } = state;
 
   // Collapsible advanced options (Ports & transient in-memory credentials) — closed by default
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -81,22 +99,15 @@ export function ScannerView({
   const [portsError, setPortsError] = useState<string | null>(null);
 
   const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [scanResult, setScanResult] = useState<IpScanResponse | null>(null);
-  const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>('all');
 
-  // Keep selections aligned if systemInfo changes on refresh
-  useEffect(() => {
-    setSelectedProtocols((prev) => ({
-      opcUa: systemInfo.protocols.opcUa.supported ? prev.opcUa : false,
-      opcDa: systemInfo.protocols.opcDa.supported ? prev.opcDa : false,
-      opcAe: systemInfo.protocols.opcAe.supported ? prev.opcAe : false,
-    }));
-  }, [
-    systemInfo.protocols.opcUa.supported,
-    systemInfo.protocols.opcDa.supported,
-    systemInfo.protocols.opcAe.supported,
-  ]);
+  const setTargetHost = (value: string) =>
+    onStateChange((prev) => ({ ...prev, targetHost: value }));
+
+  const setUaPortsInput = (value: string) =>
+    onStateChange((prev) => ({ ...prev, uaPortsInput: value }));
+
+  const setProtocolFilter = (value: ScannerProtocolFilter) =>
+    onStateChange((prev) => ({ ...prev, protocolFilter: value }));
 
   const parsedTarget = useMemo(() => parseScanTarget(targetHost), [targetHost]);
   const parsedPorts = useMemo(() => parsePortList(uaPortsInput), [uaPortsInput]);
@@ -151,7 +162,13 @@ export function ScannerView({
 
   const toggleProtocol = (key: ProtocolKey) => {
     if (!systemInfo.protocols[key].supported) return;
-    setSelectedProtocols((prev) => ({ ...prev, [key]: !prev[key] }));
+    onStateChange((prev) => ({
+      ...prev,
+      selectedProtocols: {
+        ...prev.selectedProtocols,
+        [key]: !prev.selectedProtocols[key],
+      },
+    }));
     setProtocolError(null);
   };
 
@@ -203,8 +220,11 @@ export function ScannerView({
     }
 
     setScanning(true);
-    setScanError(null);
-    setProtocolFilter('all');
+    onStateChange((prev) => ({
+      ...prev,
+      scanError: null,
+      protocolFilter: 'all',
+    }));
 
     try {
       const response = await runIpScan({
@@ -214,14 +234,21 @@ export function ScannerView({
         timeoutMs: 5000,
         credentials: currentCredentials ?? undefined,
       });
-      setScanResult(response);
+      onStateChange((prev) => ({
+        ...prev,
+        scanResult: response,
+        scanError: null,
+      }));
       onScanCompleted?.(activeProtocols);
     } catch (error) {
-      if (error instanceof HubApiError) {
-        setScanError(error.detail ?? error.message);
-      } else {
-        setScanError('Falha inesperada ao executar descoberta no Hub local.');
-      }
+      const errMsg =
+        error instanceof HubApiError
+          ? error.detail ?? error.message
+          : 'Falha inesperada ao executar descoberta no Hub local.';
+      onStateChange((prev) => ({
+        ...prev,
+        scanError: errMsg,
+      }));
       onScanCompleted?.(activeProtocols);
     } finally {
       setScanning(false);
@@ -229,22 +256,24 @@ export function ScannerView({
   };
 
   const handleReset = () => {
-    setTargetHost('');
-    setSelectedProtocols({
-      opcUa: systemInfo.protocols.opcUa.supported,
-      opcDa: systemInfo.protocols.opcDa.supported,
-      opcAe: systemInfo.protocols.opcAe.supported,
+    onStateChange({
+      targetHost: '',
+      selectedProtocols: {
+        opcUa: systemInfo.protocols.opcUa.supported,
+        opcDa: systemInfo.protocols.opcDa.supported,
+        opcAe: systemInfo.protocols.opcAe.supported,
+      },
+      uaPortsInput: DEFAULT_OPC_UA_PORTS,
+      scanResult: null,
+      scanError: null,
+      protocolFilter: 'all',
     });
-    setUaPortsInput(DEFAULT_OPC_UA_PORTS);
     setUsername('');
     setDomain('');
     setPassword('');
     setHostError(null);
     setProtocolError(null);
     setPortsError(null);
-    setScanError(null);
-    setScanResult(null);
-    setProtocolFilter('all');
   };
 
   const servers = scanResult?.servers ?? [];
@@ -653,7 +682,7 @@ export function ScannerView({
                 { id: 'opcUa', label: `OPC UA (${countsByProtocol.opcUa})` },
                 { id: 'opcDa', label: `OPC DA (${countsByProtocol.opcDa})` },
                 { id: 'opcAe', label: `OPC A&E (${countsByProtocol.opcAe})` },
-              ] as { id: ProtocolFilter; label: string }[]
+              ] as { id: ScannerProtocolFilter; label: string }[]
             ).map((f) => (
               <button
                 key={f.id}

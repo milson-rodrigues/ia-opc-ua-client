@@ -612,7 +612,7 @@ describe('IA OPC Client v2 — Melhorias de UX e Refinamento Visual', () => {
       const csv = buildTreeCsvExport('opcUa', 'Server =Test', result.nodes);
       expect(csv.startsWith('\uFEFF')).toBe(true);
       expect(csv).toContain(
-        'Protocol,Server,ParentPath,NodeId,DisplayName,BrowseName,NodeClass,DataType,AccessLevel,Description',
+        'Protocol,Server,Path,ParentPath,NodeId,DisplayName,BrowseName,NodeClass,DataType,AccessLevel,Description',
       );
       expect(csv).toContain('"\'=CMD(""calc"")"');
       expect(csv).toContain("'+SUM(A1:A2)");
@@ -831,10 +831,10 @@ describe('IA OPC Client v2 — Melhorias de UX e Refinamento Visual', () => {
       expect(tsv.startsWith('\uFEFF')).toBe(false);
       const lines = tsv.split('\r\n');
       expect(lines[0]).toBe(
-        'Protocolo\tServidor\tNodeId\tValor\tQualidade\tTimestamp\tTipo',
+        'Protocolo\tServidor\tPath\tNodeId\tValor\tQualidade\tTimestamp\tTipo',
       );
       expect(lines[1]).toContain('"\'=CMD(""calc"")"');
-      expect(lines[2]).toContain('OPC DA\tPLC 01\tns=2;s=Neg\t-42.75\tgood');
+      expect(lines[2]).toContain('OPC DA\tPLC 01\tNeg\tns=2;s=Neg\t-42.75\tgood');
     });
 
     it('starts in Parado, uses fixed table layout, handles Iniciar/Parar/Ler agora/Limpar, selection, Copiar (Excel) and Ctrl+C', async () => {
@@ -1003,7 +1003,7 @@ describe('IA OPC Client v2 — Melhorias de UX e Refinamento Visual', () => {
       });
       const copiedText = String(writeTextMock.mock.calls[0][0]);
       expect(copiedText).toContain(
-        'Protocolo\tServidor\tNodeId\tValor\tQualidade\tTimestamp\tTipo',
+        'Protocolo\tServidor\tPath\tNodeId\tValor\tQualidade\tTimestamp\tTipo',
       );
       expect(copiedText).toContain("'=SUM(A1)");
       expect(copiedText).not.toContain('Reactor.Array');
@@ -1661,6 +1661,384 @@ describe('IA OPC Client v2 — Melhorias de UX e Refinamento Visual', () => {
       expect(screen.getByText('ns=2;s=AreaRead.Subscribed')).toBeInTheDocument();
       expect(screen.queryByText('ns=2;s=AreaRead.AdHoc')).not.toBeInTheDocument();
       expect(screen.queryByText('777.0')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('8. Persistência do Scanner, Modal travado, Endpoints claros e Atalho PKI 1 clique', () => {
+    it('persists Scanner target, results and filter across tab switches and clears only on Limpar or new scan', async () => {
+      const user = userEvent.setup();
+      let scanCalls = 0;
+
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = getRequestUrl(input);
+          if (url === '/api/system/info') return jsonResponse(makeSystemInfo());
+          if (url === '/api/health') return jsonResponse({ status: 'ok' });
+          if (url === '/api/sessions') return jsonResponse([]);
+          if (url === '/api/certificates') return jsonResponse([]);
+          if (url === '/api/scan' && init?.method === 'POST') {
+            scanCalls += 1;
+            const req = JSON.parse(String(init.body)) as { host: string };
+            return jsonResponse({
+              host: req.host,
+              scannedAtUtc: '2026-12-10T16:00:00Z',
+              durationMs: 85,
+              servers: [
+                {
+                  id: `srv-${scanCalls}`,
+                  protocol: 'opcUa',
+                  name: `Servidor Persistido ${scanCalls}`,
+                  host: req.host,
+                  endpointOrProgId: `opc.tcp://${req.host}:4840`,
+                  clsid: null,
+                  applicationUri: null,
+                  opcSpecifications: ['OPC UA 1.05'],
+                  endpoints: [],
+                  requiresCredentialsHint: false,
+                  description: 'Gateway UA',
+                },
+              ],
+              protocolResults: [
+                {
+                  protocol: 'opcUa',
+                  status: 'ok',
+                  durationMs: 80,
+                  diagnosticMessage: null,
+                  errorCode: null,
+                },
+              ],
+            } satisfies IpScanResponse);
+          }
+          throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+        },
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<App initialSection="scanner" />);
+      await waitFor(() => {
+        expect(screen.getByLabelText(/IP ou Hostname alvo/i)).toBeInTheDocument();
+      });
+
+      await user.type(
+        screen.getByLabelText(/IP ou Hostname alvo/i),
+        '10.30.40.50:4840',
+      );
+      await user.click(screen.getByRole('button', { name: /Iniciar Scan/i }));
+      await waitFor(() => {
+        expect(screen.getByText('Servidor Persistido 1')).toBeInTheDocument();
+      });
+
+      // Navigate to Explorer -> Monitoring -> Certificates -> back to Scanner
+      await user.click(screen.getByRole('button', { name: /^Explorer\b/i }));
+      expect(
+        screen.getByRole('heading', { name: /Servidores & Explorer/i }),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /^Monitoramento\b/i }));
+      expect(
+        screen.getByRole('heading', { name: /Monitoramento \(UA \/ DA\)/i }),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /^Certificados$/i }));
+      expect(
+        screen.getByRole('heading', { name: /Certificados OPC UA \(PKI\)/i }),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: /^Scanner$/i }));
+
+      // Target input and previous results MUST still be intact
+      expect(screen.getByLabelText(/IP ou Hostname alvo/i)).toHaveValue(
+        '10.30.40.50:4840',
+      );
+      expect(screen.getByText('Servidor Persistido 1')).toBeInTheDocument();
+
+      // Clicking Limpar explicitly clears target and results
+      await user.click(screen.getByRole('button', { name: /^Limpar$/i }));
+      expect(screen.getByLabelText(/IP ou Hostname alvo/i)).toHaveValue('');
+      expect(
+        screen.queryByText('Servidor Persistido 1'),
+      ).not.toBeInTheDocument();
+    });
+
+    it('keeps ConnectServerModal open on backdrop click and Escape, pre-selects best security endpoint, and closes only on X or Cancelar', async () => {
+      const user = userEvent.setup();
+
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = getRequestUrl(input);
+          if (url === '/api/system/info') return jsonResponse(makeSystemInfo());
+          if (url === '/api/health') return jsonResponse({ status: 'ok' });
+          if (url === '/api/sessions') return jsonResponse([]);
+          if (url === '/api/scan' && init?.method === 'POST') {
+            return jsonResponse({
+              host: '10.40.50.60',
+              scannedAtUtc: '2026-12-10T16:10:00Z',
+              durationMs: 70,
+              servers: [
+                {
+                  id: 'ua-multi',
+                  protocol: 'opcUa',
+                  name: 'Prosys Simulation',
+                  host: '10.40.50.60',
+                  endpointOrProgId: 'opc.tcp://10.40.50.60:53530/OPCUA/SimulationServer',
+                  clsid: null,
+                  applicationUri: 'urn:prosys:sim',
+                  opcSpecifications: ['OPC UA 1.05'],
+                  endpoints: [
+                    {
+                      endpointUrl: 'opc.tcp://10.40.50.60:53530/OPCUA/SimulationServer',
+                      securityMode: 'none',
+                      securityPolicyUri: 'http://opcfoundation.org/UA/SecurityPolicy#None',
+                      securityPolicyName: 'None',
+                      userTokenTypes: ['anonymous'],
+                      securityLevel: 0,
+                    },
+                    {
+                      endpointUrl: 'opc.tcp://10.40.50.60:53530/OPCUA/SimulationServer',
+                      securityMode: 'signAndEncrypt',
+                      securityPolicyUri:
+                        'http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256',
+                      securityPolicyName: 'Basic256Sha256',
+                      userTokenTypes: ['anonymous', 'userName'],
+                      securityLevel: 2,
+                    },
+                  ],
+                  requiresCredentialsHint: false,
+                  description: 'Simulador UA',
+                },
+              ],
+              protocolResults: [],
+            } satisfies IpScanResponse);
+          }
+          throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+        },
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<App initialSection="scanner" />);
+      await waitFor(() => {
+        expect(screen.getByLabelText(/IP ou Hostname alvo/i)).toBeInTheDocument();
+      });
+
+      await user.type(
+        screen.getByLabelText(/IP ou Hostname alvo/i),
+        '10.40.50.60',
+      );
+      await user.click(screen.getByRole('button', { name: /Iniciar Scan/i }));
+      await waitFor(() => {
+        expect(screen.getByText('Prosys Simulation')).toBeInTheDocument();
+      });
+
+      await user.click(screen.getByRole('button', { name: /^Conectar$/i }));
+      const dialog = screen.getByRole('dialog');
+
+      // Summary & pre-selected highest-security endpoint
+      expect(
+        within(dialog).getByTestId('discovered-endpoints-summary'),
+      ).toHaveTextContent(
+        /Descobertos 2 endpoints neste servidor — selecione um abaixo para preencher Modo e Política automaticamente/i,
+      );
+      const endpointSelect = within(dialog).getByLabelText(
+        /Endpoint & Política descobertos pelo servidor/i,
+      ) as HTMLSelectElement;
+      expect(endpointSelect.value).toBe('1');
+      expect(endpointSelect.options[1].textContent).toContain(
+        'SignAndEncrypt · Basic256Sha256 (Recomendado)',
+      );
+      expect(endpointSelect.options[0].textContent).toContain(
+        'None · None (Sem criptografia)',
+      );
+      expect(
+        within(dialog).getByLabelText(/Modo de Segurança UA/i),
+      ).toHaveValue('signAndEncrypt');
+      expect(
+        within(dialog).getByLabelText(/Política de Segurança UA/i),
+      ).toHaveValue('Basic256Sha256');
+
+      // Clicking backdrop does NOT close modal
+      fireEvent.click(screen.getByTestId('connect-modal-backdrop'));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      // Pressing Escape does NOT close modal
+      await user.keyboard('{Escape}');
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      // Clicking Cancelar closes modal
+      await user.click(within(dialog).getByRole('button', { name: /^Cancelar$/i }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      // Re-open and close via X button
+      await user.click(screen.getByRole('button', { name: /^Conectar$/i }));
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await user.click(
+        screen.getByRole('button', { name: /Fechar diálogo de conexão/i }),
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('offers 1-click "Confiar neste certificado (PKI) e conectar" on opcua_certificate_untrusted and also allows opening Certificados without losing Scanner search', async () => {
+      const user = userEvent.setup();
+      const thumbprint = 'A1B2C3D4E5F60718293A4B5C6D7E8F9011223344';
+      let trusted = false;
+      const trustPayloads: Record<string, unknown>[] = [];
+      let connectAttempts = 0;
+
+      const fetchMock = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = getRequestUrl(input);
+          if (url === '/api/system/info') return jsonResponse(makeSystemInfo());
+          if (url === '/api/health') return jsonResponse({ status: 'ok' });
+          if (url === '/api/sessions' && (!init?.method || init.method === 'GET')) {
+            return jsonResponse([]);
+          }
+          if (url === '/api/certificates') return jsonResponse([]);
+          if (url === '/api/scan' && init?.method === 'POST') {
+            return jsonResponse({
+              host: '10.50.60.70',
+              scannedAtUtc: '2026-12-10T16:20:00Z',
+              durationMs: 65,
+              servers: [
+                {
+                  id: 'ua-secure',
+                  protocol: 'opcUa',
+                  name: 'PLC Seguro',
+                  host: '10.50.60.70',
+                  endpointOrProgId: 'opc.tcp://10.50.60.70:4840',
+                  clsid: null,
+                  applicationUri: null,
+                  opcSpecifications: ['OPC UA 1.05'],
+                  endpoints: [
+                    {
+                      endpointUrl: 'opc.tcp://10.50.60.70:4840',
+                      securityMode: 'signAndEncrypt',
+                      securityPolicyUri:
+                        'http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256',
+                      securityPolicyName: 'Basic256Sha256',
+                      userTokenTypes: ['anonymous'],
+                      securityLevel: 2,
+                    },
+                  ],
+                  requiresCredentialsHint: false,
+                  description: null,
+                },
+              ],
+              protocolResults: [],
+            } satisfies IpScanResponse);
+          }
+          if (url === '/api/sessions' && init?.method === 'POST') {
+            connectAttempts += 1;
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+            expect(body.autoAcceptUntrustedCertificate).toBe(false);
+            if (!trusted) {
+              return jsonResponse(
+                {
+                  error: 'opcua_certificate_untrusted',
+                  message: `Certificado do servidor (Thumbprint ${thumbprint}) não está na lista de confiáveis.`,
+                },
+                400,
+              );
+            }
+            return jsonResponse({
+              sessionId: 'sess-ua-trusted',
+              displayName: 'PLC Seguro',
+              protocol: 'opcUa',
+              host: '10.50.60.70',
+              endpointOrProgId: 'opc.tcp://10.50.60.70:4840',
+              state: 'connected',
+              connectedAtUtc: '2026-12-10T16:21:00Z',
+              lastError: null,
+              diagnosticHint: null,
+              securitySummary: 'SignAndEncrypt / Basic256Sha256',
+            } satisfies ServerSession);
+          }
+          if (url === '/api/certificates/trust' && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+            trustPayloads.push(body);
+            trusted = true;
+            return jsonResponse({ ok: true });
+          }
+          if (url === '/api/browse' && init?.method === 'POST') {
+            return jsonResponse({
+              sessionId: 'sess-ua-trusted',
+              parentNodeId: null,
+              nodes: [],
+              continuationPoint: null,
+            } satisfies BrowseResponse);
+          }
+          throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+        },
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      render(<App initialSection="scanner" />);
+      await waitFor(() => {
+        expect(screen.getByLabelText(/IP ou Hostname alvo/i)).toBeInTheDocument();
+      });
+
+      await user.type(
+        screen.getByLabelText(/IP ou Hostname alvo/i),
+        '10.50.60.70',
+      );
+      await user.click(screen.getByRole('button', { name: /Iniciar Scan/i }));
+      await waitFor(() => {
+        expect(screen.getByText('PLC Seguro')).toBeInTheDocument();
+      });
+
+      // Open Connect modal and attempt connection -> untrusted cert error
+      await user.click(screen.getByRole('button', { name: /^Conectar$/i }));
+      const dialog = screen.getByRole('dialog');
+      await user.click(
+        within(dialog).getByRole('button', { name: /Conectar servidor/i }),
+      );
+
+      await waitFor(() => {
+        expect(
+          within(dialog).getByRole('button', {
+            name: /Confiar neste certificado \(PKI\) e conectar/i,
+          }),
+        ).toBeInTheDocument();
+      });
+      expect(
+        within(dialog).getByRole('button', {
+          name: /Abrir Certificados \(PKI\)/i,
+        }),
+      ).toBeInTheDocument();
+
+      // Test "Abrir Certificados (PKI)" closes modal, opens Certificados, and preserves Scanner search
+      await user.click(
+        within(dialog).getByRole('button', {
+          name: /Abrir Certificados \(PKI\)/i,
+        }),
+      );
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: /Certificados OPC UA \(PKI\)/i }),
+      ).toBeInTheDocument();
+
+      // Return to Scanner -> search result still preserved!
+      await user.click(screen.getByRole('button', { name: /^Scanner$/i }));
+      expect(screen.getByText('PLC Seguro')).toBeInTheDocument();
+
+      // Re-open Connect modal, trigger untrusted error, and use 1-click "Confiar neste certificado (PKI) e conectar"
+      await user.click(screen.getByRole('button', { name: /^Conectar$/i }));
+      const dialog2 = screen.getByRole('dialog');
+      await user.click(
+        within(dialog2).getByRole('button', { name: /Conectar servidor/i }),
+      );
+
+      const trustAndConnectBtn = await within(dialog2).findByRole('button', {
+        name: /Confiar neste certificado \(PKI\) e conectar/i,
+      });
+      await user.click(trustAndConnectBtn);
+
+      // Calls POST /api/certificates/trust with thumbprint + action:'trust', then reconnects and navigates to Explorer
+      await waitFor(() => {
+        expect(
+          screen.getByRole('heading', { name: /Servidores & Explorer/i }),
+        ).toBeInTheDocument();
+      });
+      expect(trustPayloads).toEqual([{ thumbprint, action: 'trust' }]);
+      expect(connectAttempts).toBe(3);
     });
   });
 });

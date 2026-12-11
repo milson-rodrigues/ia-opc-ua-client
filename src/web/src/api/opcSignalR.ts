@@ -5,6 +5,7 @@ import {
 } from '@microsoft/signalr';
 import type {
   AlarmEvent,
+  AppLogEntry,
   RealtimeStatus,
   ServerSession,
   TagValue,
@@ -14,6 +15,7 @@ export interface OpcRealtimeHandlers {
   onTagValuesUpdated: (values: TagValue[]) => void;
   onAlarmEventsReceived: (events: AlarmEvent[]) => void;
   onSessionStateChanged: (session: ServerSession) => void;
+  onLogEntry?: (entry: AppLogEntry) => void;
   onStatusChanged: (status: RealtimeStatus) => void;
 }
 
@@ -88,6 +90,12 @@ export function createOpcRealtimeClient(
   connection.on('SessionStateChanged', (session: ServerSession) => {
     if (session && typeof session.sessionId === 'string') {
       handlers.onSessionStateChanged(session);
+    }
+  });
+
+  connection.on('LogEntry', (entry: AppLogEntry) => {
+    if (entry && typeof entry.id === 'number') {
+      handlers.onLogEntry?.(entry);
     }
   });
 

@@ -5,7 +5,9 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
   Activity,
@@ -58,6 +60,64 @@ interface RowContextMenuState {
   x: number;
   y: number;
   item: MonitoredTagItem;
+}
+
+type ResizableColumnKey =
+  | 'session'
+  | 'nodeId'
+  | 'value'
+  | 'quality'
+  | 'timestamp'
+  | 'type';
+
+type ColumnWidths = Record<ResizableColumnKey, number>;
+
+const COLUMN_WIDTHS_STORAGE_KEY = 'ia-opc-client-monitoring-col-widths';
+const MIN_COLUMN_WIDTH = 80;
+const MAX_COLUMN_WIDTH = 720;
+
+const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
+  session: 170,
+  nodeId: 260,
+  value: 220,
+  quality: 120,
+  timestamp: 185,
+  type: 100,
+};
+
+function clampColumnWidth(value: number): number {
+  return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, Math.round(value)));
+}
+
+function loadSavedColumnWidths(): ColumnWidths {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { ...DEFAULT_COLUMN_WIDTHS };
+    }
+    const raw = window.localStorage.getItem(COLUMN_WIDTHS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_COLUMN_WIDTHS };
+    const parsed = JSON.parse(raw) as Partial<Record<ResizableColumnKey, unknown>>;
+    const next: ColumnWidths = { ...DEFAULT_COLUMN_WIDTHS };
+    for (const key of Object.keys(DEFAULT_COLUMN_WIDTHS) as ResizableColumnKey[]) {
+      const candidate = parsed[key];
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+        next[key] = clampColumnWidth(candidate);
+      }
+    }
+    return next;
+  } catch {
+    return { ...DEFAULT_COLUMN_WIDTHS };
+  }
+}
+
+function saveColumnWidths(widths: ColumnWidths): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(widths));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -113,6 +173,139 @@ export function MonitoringView({
 
   const [rowMenu, setRowMenu] = useState<RowContextMenuState | null>(null);
   const handleCloseRowMenu = useCallback(() => setRowMenu(null), []);
+
+  const [colWidths, setColWidths] = useState<ColumnWidths>(loadSavedColumnWidths);
+  const [resizingCol, setResizingCol] = useState<ResizableColumnKey | null>(null);
+  const activeResizeRef = useRef<{
+    col: ResizableColumnKey;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+  const activeResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    saveColumnWidths(colWidths);
+  }, [colWidths]);
+
+  useEffect(() => {
+    return () => {
+      activeResizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const startColumnResize = useCallback(
+    (col: ResizableColumnKey, startX: number) => {
+      activeResizeCleanupRef.current?.();
+      activeResizeRef.current = {
+        col,
+        startX,
+        startWidth: colWidths[col],
+      };
+      setResizingCol(col);
+
+      const handleMove = (clientX: number) => {
+        const drag = activeResizeRef.current;
+        if (!drag) return;
+        const delta = clientX - drag.startX;
+        const nextWidth = clampColumnWidth(drag.startWidth + delta);
+        setColWidths((prev) =>
+          prev[drag.col] === nextWidth ? prev : { ...prev, [drag.col]: nextWidth },
+        );
+      };
+
+      const onMouseMove = (ev: globalThis.MouseEvent) => handleMove(ev.clientX);
+      const onPointerMove = (ev: globalThis.PointerEvent) => handleMove(ev.clientX);
+
+      const cleanup = () => {
+        activeResizeRef.current = null;
+        setResizingCol(null);
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('mouseup', cleanup);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        activeResizeCleanupRef.current = null;
+      };
+
+      activeResizeCleanupRef.current = cleanup;
+
+      window.addEventListener('mousemove', onMouseMove);
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('mouseup', cleanup);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+    },
+    [colWidths],
+  );
+
+  const handleResetColumnWidths = useCallback(() => {
+    setColWidths({ ...DEFAULT_COLUMN_WIDTHS });
+  }, []);
+
+  const handleResizeKeyDown = useCallback(
+    (col: ResizableColumnKey, event: ReactKeyboardEvent<HTMLSpanElement>) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        setColWidths((prev) => ({
+          ...prev,
+          [col]: clampColumnWidth(prev[col] - 16),
+        }));
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        setColWidths((prev) => ({
+          ...prev,
+          [col]: clampColumnWidth(prev[col] + 16),
+        }));
+      } else if (event.key === 'Home' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        handleResetColumnWidths();
+      }
+    },
+    [handleResetColumnWidths],
+  );
+
+  const renderResizeHandle = (col: ResizableColumnKey, label: string) => (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={`Redimensionar coluna ${label}`}
+      aria-valuemin={MIN_COLUMN_WIDTH}
+      aria-valuemax={MAX_COLUMN_WIDTH}
+      aria-valuenow={colWidths[col]}
+      tabIndex={0}
+      data-testid={`col-resize-${col}`}
+      className={`col-resize-handle ${
+        resizingCol === col ? 'col-resize-handle--active' : ''
+      }`}
+      title="Arraste para redimensionar · Duplo clique para restaurar larguras padrão"
+      onMouseDown={(e: MouseEvent<HTMLSpanElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        startColumnResize(col, e.clientX);
+      }}
+      onPointerDown={(e: ReactPointerEvent<HTMLSpanElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        startColumnResize(col, e.clientX);
+      }}
+      onDoubleClick={(e: MouseEvent<HTMLSpanElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        handleResetColumnWidths();
+      }}
+      onKeyDown={(e) => handleResizeKeyDown(col, e)}
+    />
+  );
+
+  const totalTableWidth =
+    38 +
+    colWidths.session +
+    colWidths.nodeId +
+    colWidths.value +
+    colWidths.quality +
+    colWidths.timestamp +
+    colWidths.type +
+    56;
 
   const tagSessions = useMemo(
     () => sessions.filter((s) => s.protocol !== 'opcAe'),
@@ -547,7 +740,10 @@ export function MonitoringView({
   })();
 
   return (
-    <section aria-labelledby="monitoring-heading">
+    <section
+      className="view-sticky-shell"
+      aria-labelledby="monitoring-heading"
+    >
       <div className="view-header">
         <div className="view-title-row">
           <h1 id="monitoring-heading" className="view-title">
@@ -784,7 +980,7 @@ export function MonitoringView({
         </form>
       )}
 
-      <div className="panel">
+      <div className="panel panel--sticky-table">
         <div className="panel-header">
           <h2 className="panel-title">
             <Activity size={15} aria-hidden="true" />
@@ -803,20 +999,24 @@ export function MonitoringView({
           </div>
         </div>
 
-        <div className="panel-body panel-body--flush">
-          <div className="table-scroll">
+        <div className="panel-body panel-body--flush panel-body--fill">
+          <div
+            className="table-scroll table-scroll--fill"
+            data-testid="monitoring-table-scroll"
+          >
             <table
-              className="data-table data-table--fixed table-fixed"
+              className="data-table data-table--fixed data-table--sticky table-fixed"
               data-testid="monitoring-table"
+              style={{ width: `${totalTableWidth}px`, minWidth: '100%' }}
             >
               <colgroup>
                 <col style={{ width: '38px' }} />
-                <col style={{ width: '15%' }} />
-                <col style={{ width: '24%' }} />
-                <col style={{ width: '22%' }} />
-                <col style={{ width: '12%' }} />
-                <col style={{ width: '14%' }} />
-                <col style={{ width: '7%' }} />
+                <col data-col-key="session" style={{ width: `${colWidths.session}px` }} />
+                <col data-col-key="nodeId" style={{ width: `${colWidths.nodeId}px` }} />
+                <col data-col-key="value" style={{ width: `${colWidths.value}px` }} />
+                <col data-col-key="quality" style={{ width: `${colWidths.quality}px` }} />
+                <col data-col-key="timestamp" style={{ width: `${colWidths.timestamp}px` }} />
+                <col data-col-key="type" style={{ width: `${colWidths.type}px` }} />
                 <col style={{ width: '56px' }} />
               </colgroup>
               <thead>
@@ -831,14 +1031,30 @@ export function MonitoringView({
                       onChange={handleToggleSelectAll}
                     />
                   </th>
-                  <th scope="col">Sessão</th>
-                  <th scope="col">Tag / NodeId</th>
-                  <th scope="col">Valor</th>
-                  <th scope="col">Qualidade</th>
-                  <th scope="col">
-                    Timestamp ({timestampMode === 'utc' ? 'UTC' : 'Local'})
+                  <th scope="col" className="th-resizable">
+                    <span>Sessão</span>
+                    {renderResizeHandle('session', 'Sessão')}
                   </th>
-                  <th scope="col">Tipo</th>
+                  <th scope="col" className="th-resizable">
+                    <span>Tag / NodeId</span>
+                    {renderResizeHandle('nodeId', 'Tag / NodeId')}
+                  </th>
+                  <th scope="col" className="th-resizable">
+                    <span>Valor</span>
+                    {renderResizeHandle('value', 'Valor')}
+                  </th>
+                  <th scope="col" className="th-resizable">
+                    <span>Qualidade</span>
+                    {renderResizeHandle('quality', 'Qualidade')}
+                  </th>
+                  <th scope="col" className="th-resizable">
+                    <span>Timestamp ({timestampMode === 'utc' ? 'UTC' : 'Local'})</span>
+                    {renderResizeHandle('timestamp', 'Timestamp')}
+                  </th>
+                  <th scope="col" className="th-resizable">
+                    <span>Tipo</span>
+                    {renderResizeHandle('type', 'Tipo')}
+                  </th>
                   <th scope="col">Ação</th>
                 </tr>
               </thead>

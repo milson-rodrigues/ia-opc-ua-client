@@ -565,9 +565,10 @@ internal interface IOPCEventServer
         [In, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] int[] pdwCookie,
         out IntPtr ppErrors);
 
-    void CreateAreaBrowser(
+    [PreserveSig]
+    int CreateAreaBrowser(
         [In] ref Guid riid,
-        [MarshalAs(UnmanagedType.IUnknown)] out object ppUnk);
+        [MarshalAs(UnmanagedType.IUnknown)] out object? ppUnk);
 }
 
 [ComImport]

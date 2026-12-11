@@ -13,6 +13,10 @@ internal sealed class OpcAeEngine(
     OpcEnumScanner scanner,
     IpcStdoutWriter stdoutWriter) : IAsyncDisposable
 {
+    internal const string AreaBrowserNotImplementedMessage =
+        "Este servidor OPC A&E não implementa navegação de áreas (CreateAreaBrowser / E_NOTIMPL). " +
+        "Você pode assinar todos os alarmes normalmente na tela Alarmes (A&E) deixando o filtro de áreas vazio.";
+
     private readonly ConcurrentDictionary<string, AeSession> _sessions = new(StringComparer.Ordinal);
     private int _nextSubscriptionHandle;
     private int _disposed;
@@ -201,27 +205,50 @@ internal sealed class OpcAeEngine(
             ObjectDisposedException.ThrowIf(session.IsDisposed, session);
             using var actCtx = regFreeActivator.EnterScope();
 
+            var parentNodeId = string.IsNullOrWhiteSpace(request.NodeId) ? null : request.NodeId.Trim();
             object? browserObj = null;
             try
             {
                 var iidBrowser = OpcGuids.IidOpcEventAreaBrowser;
-                session.EventServer.CreateAreaBrowser(ref iidBrowser, out browserObj);
+                var createHr = session.EventServer.CreateAreaBrowser(ref iidBrowser, out browserObj);
+                if (IsAreaBrowserUnsupportedHResult(createHr) || (createHr >= 0 && browserObj is null))
+                {
+                    Console.Error.WriteLine(
+                        $"[OpcAeEngine][Info] Servidor OPC A&E da sessão '{session.SessionId}' não implementa navegação de áreas (CreateAreaBrowser retornou {DcomDiagnostics.FormatHResult(createHr)}).");
+                    return BuildUnsupportedAreaBrowserResponse(session.SessionId, parentNodeId);
+                }
+
+                if (createHr < 0)
+                {
+                    Marshal.ThrowExceptionForHR(createHr);
+                }
+
                 var browser = DcomInterop.QueryInterfaceWithBlanket<IOPCEventAreaBrowser>(
-                    browserObj,
+                    browserObj!,
                     OpcGuids.IidOpcEventAreaBrowser,
                     session.Credentials,
                     session.AuthIdentity);
 
-                var parentNodeId = string.IsNullOrWhiteSpace(request.NodeId) ? null : request.NodeId.Trim();
-
                 if (!string.IsNullOrWhiteSpace(parentNodeId))
                 {
-                    NavigateToArea(browser, parentNodeId);
+                    if (!NavigateToArea(browser, parentNodeId))
+                    {
+                        Console.Error.WriteLine(
+                            $"[OpcAeEngine][Info] Servidor OPC A&E da sessão '{session.SessionId}' não suporta navegação de posição de áreas (ChangeBrowsePosition).");
+                        return BuildUnsupportedAreaBrowserResponse(session.SessionId, parentNodeId);
+                    }
                 }
 
                 var allNodes = new List<BrowseNodeDto>();
 
-                var areas = EnumerateAreas(browser, OpcAeBrowseType.Area, session.Credentials, session.AuthIdentity);
+                var (areas, areasUnsupported) = EnumerateAreas(browser, OpcAeBrowseType.Area, session.Credentials, session.AuthIdentity);
+                if (areasUnsupported)
+                {
+                    Console.Error.WriteLine(
+                        $"[OpcAeEngine][Info] Servidor OPC A&E da sessão '{session.SessionId}' não implementa BrowseOPCAreas (E_NOTIMPL/E_NOINTERFACE).");
+                    return BuildUnsupportedAreaBrowserResponse(session.SessionId, parentNodeId);
+                }
+
                 foreach (var area in areas)
                 {
                     var qualifiedHr = browser.GetQualifiedAreaName(area, out var qualifiedName);
@@ -239,7 +266,14 @@ internal sealed class OpcAeEngine(
                     });
                 }
 
-                var sources = EnumerateAreas(browser, OpcAeBrowseType.Source, session.Credentials, session.AuthIdentity);
+                var (sources, sourcesUnsupported) = EnumerateAreas(browser, OpcAeBrowseType.Source, session.Credentials, session.AuthIdentity);
+                if (sourcesUnsupported && allNodes.Count == 0)
+                {
+                    Console.Error.WriteLine(
+                        $"[OpcAeEngine][Info] Servidor OPC A&E da sessão '{session.SessionId}' não implementa BrowseOPCAreas para sources (E_NOTIMPL/E_NOINTERFACE).");
+                    return BuildUnsupportedAreaBrowserResponse(session.SessionId, parentNodeId);
+                }
+
                 foreach (var source in sources)
                 {
                     var qualifiedHr = browser.GetQualifiedSourceName(source, out var qualifiedName);
@@ -276,6 +310,12 @@ internal sealed class OpcAeEngine(
                     ContinuationPoint = continuationPoint
                 };
             }
+            catch (Exception ex) when (IsAreaBrowserUnsupportedException(ex))
+            {
+                Console.Error.WriteLine(
+                    $"[OpcAeEngine][Info] Navegação de áreas OPC A&E não suportada na sessão '{session.SessionId}' ({DcomDiagnostics.FormatHResult(ex.HResult)}: {ex.Message}).");
+                return BuildUnsupportedAreaBrowserResponse(session.SessionId, parentNodeId);
+            }
             catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or InvalidCastException or OpcComException)
             {
                 var diag = DcomDiagnostics.DescribeException(ex, $"navegar áreas OPC A&E na sessão '{session.SessionId}'");
@@ -287,6 +327,25 @@ internal sealed class OpcAeEngine(
             }
         }
     }
+
+    private static bool IsAreaBrowserUnsupportedHResult(int hr) =>
+        hr == DcomDiagnostics.E_NOTIMPL || hr == DcomDiagnostics.E_NOINTERFACE;
+
+    private static bool IsAreaBrowserUnsupportedException(Exception ex) =>
+        ex is NotImplementedException
+        || ex is InvalidCastException
+        || (ex is COMException comEx && IsAreaBrowserUnsupportedHResult(comEx.HResult))
+        || (ex is OpcComException opcEx && IsAreaBrowserUnsupportedHResult(opcEx.HResult));
+
+    private static BrowseResponse BuildUnsupportedAreaBrowserResponse(string sessionId, string? parentNodeId) =>
+        new()
+        {
+            SessionId = sessionId,
+            ParentNodeId = parentNodeId,
+            Nodes = [],
+            ContinuationPoint = null,
+            DiagnosticMessage = AreaBrowserNotImplementedMessage
+        };
 
     private object SubscribeSynchronously(AeSession session, SubscribeAlarmsRequest request)
     {
@@ -503,26 +562,38 @@ internal sealed class OpcAeEngine(
         return map;
     }
 
-    private static void NavigateToArea(IOPCEventAreaBrowser browser, string areaPath)
+    private static bool NavigateToArea(IOPCEventAreaBrowser browser, string areaPath)
     {
         var hr = browser.ChangeBrowsePosition(OpcAeBrowseDirection.To, areaPath);
         if (hr >= 0)
         {
-            return;
+            return true;
+        }
+
+        if (IsAreaBrowserUnsupportedHResult(hr))
+        {
+            return false;
         }
 
         var segments = areaPath.Split(['.', '/', '\\'], StringSplitOptions.RemoveEmptyEntries);
         foreach (var segment in segments)
         {
             var downHr = browser.ChangeBrowsePosition(OpcAeBrowseDirection.Down, segment);
+            if (IsAreaBrowserUnsupportedHResult(downHr))
+            {
+                return false;
+            }
+
             if (downHr < 0)
             {
                 Marshal.ThrowExceptionForHR(downHr);
             }
         }
+
+        return true;
     }
 
-    private static List<string> EnumerateAreas(
+    private static (List<string> Names, bool Unsupported) EnumerateAreas(
         IOPCEventAreaBrowser browser,
         OpcAeBrowseType browseType,
         ConnectionCredentials? credentials,
@@ -533,9 +604,14 @@ internal sealed class OpcAeEngine(
         try
         {
             var hr = browser.BrowseOPCAreas(browseType, string.Empty, out enumerator);
+            if (IsAreaBrowserUnsupportedHResult(hr))
+            {
+                return (names, true);
+            }
+
             if (hr < 0 || enumerator is null)
             {
-                return names;
+                return (names, false);
             }
 
             DcomInterop.ApplyProxyBlanketForInterface(enumerator, OpcGuids.IidIEnumString, credentials, authIdentity);
@@ -567,7 +643,7 @@ internal sealed class OpcAeEngine(
             DcomInterop.SafeReleaseComObject(enumerator);
         }
 
-        return names;
+        return (names, false);
     }
 
     private static int ParseContinuationOffset(string? continuationPoint)

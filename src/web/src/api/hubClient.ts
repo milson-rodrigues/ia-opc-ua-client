@@ -1,9 +1,11 @@
 import type {
   AlarmEvent,
+  AppLogListResponse,
   AuthSessionResponse,
   BrowseRequest,
   BrowseResponse,
   CertificateInfo,
+  ClearLogsResponse,
   DcomDiagnosticsRequest,
   DcomDiagnosticsResponse,
   DisconnectSessionResponse,
@@ -36,34 +38,52 @@ const MUTATING_HEADERS = {
 export class HubApiError extends Error {
   readonly status: number;
   readonly detail: string | null;
+  readonly code: string | null;
 
-  constructor(status: number, message: string, detail: string | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    detail: string | null = null,
+    code: string | null = null,
+  ) {
     super(message);
     this.name = 'HubApiError';
     this.status = status;
     this.detail = detail;
+    this.code = code;
   }
 }
 
-async function parseErrorDetail(response: Response): Promise<string | null> {
+async function parseErrorResponse(
+  response: Response,
+): Promise<{ detail: string | null; code: string | null }> {
   try {
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType.includes('application/json')) {
       const payload = (await response.json()) as Record<string, unknown>;
+      const code =
+        typeof payload.error === 'string' && payload.error.trim().length > 0
+          ? payload.error.trim()
+          : null;
       const candidate =
         payload.detail ??
         payload.message ??
         payload.error ??
         payload.title ??
         payload.diagnosticHint;
-      return typeof candidate === 'string' && candidate.trim().length > 0
-        ? candidate.trim()
-        : null;
+      const detail =
+        typeof candidate === 'string' && candidate.trim().length > 0
+          ? candidate.trim()
+          : null;
+      return { detail, code };
     }
     const text = (await response.text()).trim();
-    return text.length > 0 && text.length <= 240 ? text : null;
+    return {
+      detail: text.length > 0 && text.length <= 240 ? text : null,
+      code: null,
+    };
   } catch {
-    return null;
+    return { detail: null, code: null };
   }
 }
 
@@ -93,11 +113,12 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    const detail = await parseErrorDetail(response);
+    const { detail, code } = await parseErrorResponse(response);
     throw new HubApiError(
       response.status,
       detail ?? `HTTP ${response.status}`,
       detail,
+      code,
     );
   }
 
@@ -329,11 +350,12 @@ export async function exportOwnCertificate(
   }
 
   if (!response.ok) {
-    const detail = await parseErrorDetail(response);
+    const { detail, code } = await parseErrorResponse(response);
     throw new HubApiError(
       response.status,
       detail ?? `HTTP ${response.status}`,
       detail,
+      code,
     );
   }
 
@@ -393,6 +415,93 @@ export function runDcomDiagnostics(
     body: JSON.stringify(request),
     signal,
   });
+}
+
+// ============================================================
+// Application Logs (/api/logs/*)
+// ============================================================
+
+export interface GetLogsParams {
+  level?: string;
+  source?: string;
+  search?: string;
+  limit?: number;
+}
+
+function buildLogsQueryString(params?: GetLogsParams): string {
+  if (!params) return '';
+  const query = new URLSearchParams();
+  if (params.level && params.level !== 'all') {
+    query.set('level', params.level);
+  }
+  if (params.source && params.source !== 'all') {
+    query.set('source', params.source);
+  }
+  if (params.search && params.search.trim().length > 0) {
+    query.set('search', params.search.trim());
+  }
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    query.set('limit', String(params.limit));
+  }
+  const qs = query.toString();
+  return qs.length > 0 ? `?${qs}` : '';
+}
+
+export function getLogs(
+  params?: GetLogsParams,
+  signal?: AbortSignal,
+): Promise<AppLogListResponse> {
+  const qs = buildLogsQueryString(params);
+  return requestJson<AppLogListResponse>(`/api/logs${qs}`, {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function clearLogs(signal?: AbortSignal): Promise<ClearLogsResponse> {
+  return requestJson<ClearLogsResponse>('/api/logs/clear', {
+    method: 'POST',
+    headers: MUTATING_HEADERS,
+    body: JSON.stringify({}),
+    signal,
+  });
+}
+
+export async function downloadLogs(
+  params?: Omit<GetLogsParams, 'limit'>,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; fileName: string }> {
+  const qs = buildLogsQueryString(params);
+  let response: Response;
+  try {
+    response = await fetch(`/api/logs/download${qs}`, {
+      method: 'GET',
+      credentials: 'include',
+      signal,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Falha ao baixar arquivo de logs.';
+    throw new HubApiError(0, message);
+  }
+
+  if (!response.ok) {
+    const { detail, code } = await parseErrorResponse(response);
+    throw new HubApiError(
+      response.status,
+      detail ?? `HTTP ${response.status}`,
+      detail,
+      code,
+    );
+  }
+
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const match = /filename="?([^";\r\n]+)"?/i.exec(disposition);
+  const fileName = match?.[1] ?? 'ia-opc-client-logs.log';
+  const blob = await response.blob();
+  return { blob, fileName };
 }
 
 /**

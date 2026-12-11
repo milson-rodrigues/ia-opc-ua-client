@@ -1,3 +1,5 @@
+using IaOpcClient.Shared.Contracts;
+
 namespace IaOpcClient.Hub.Services;
 
 internal static partial class HubLog
@@ -67,4 +69,13 @@ internal static partial class HubLog
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Failed to push SignalR notification '{EventName}'.")]
     public static partial void SignalRBroadcastFailed(ILogger logger, string eventName, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "OPC Classic session {SessionId} ({Protocol}) connected to {Endpoint} on {Host}.")]
+    public static partial void ClassicSessionConnected(ILogger logger, string sessionId, OpcProtocol protocol, string endpoint, string host);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "OPC Classic session {SessionId} ({Protocol}) disconnected.")]
+    public static partial void ClassicSessionDisconnected(ILogger logger, string sessionId, OpcProtocol protocol);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "OPC A&E session {SessionId} area browsing unsupported: {DiagnosticMessage}")]
+    public static partial void OpcAeAreaBrowsingUnsupported(ILogger logger, string sessionId, string diagnosticMessage);
 }

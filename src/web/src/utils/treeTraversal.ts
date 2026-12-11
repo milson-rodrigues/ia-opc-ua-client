@@ -21,6 +21,8 @@ export const MAX_RECURSIVE_MONITOR_TAGS = 500;
 export const MAX_RECURSIVE_MONITOR_DEPTH = 6;
 export const MAX_EXPORT_NODES = 5000;
 export const MAX_EXPORT_DEPTH = 12;
+export const MAX_DEEP_SEARCH_FOLDERS = 300;
+export const MAX_DEEP_SEARCH_DEPTH = 8;
 const MAX_CONTINUATION_PAGES = 50;
 
 export type BrowseFetcher = (request: BrowseRequest) => Promise<BrowseResponse>;
@@ -67,8 +69,12 @@ export async function browseAllDirectChildren(
   return collected;
 }
 
+export interface RecursiveMonitorTag extends BrowseNode {
+  tagPath: string;
+}
+
 export interface RecursiveMonitorResult {
-  tags: BrowseNode[];
+  tags: RecursiveMonitorTag[];
   truncated: boolean;
   truncatedReason: 'max_tags' | 'max_depth' | null;
   visitedFolders: number;
@@ -82,6 +88,7 @@ export async function collectRecursiveMonitorableTags(options: {
   fetcher: BrowseFetcher;
   sessionId: string;
   rootNode: BrowseNode;
+  rootPath?: string;
   maxTags?: number;
   maxDepth?: number;
   onProgress?: (progress: { visitedFolders: number; foundTags: number }) => void;
@@ -91,6 +98,7 @@ export async function collectRecursiveMonitorableTags(options: {
     fetcher,
     sessionId,
     rootNode,
+    rootPath,
     maxTags = MAX_RECURSIVE_MONITOR_TAGS,
     maxDepth = MAX_RECURSIVE_MONITOR_DEPTH,
     onProgress,
@@ -99,13 +107,18 @@ export async function collectRecursiveMonitorableTags(options: {
 
   const visited = new Set<string>([rootNode.nodeId]);
   const seenTagIds = new Set<string>();
-  const tags: BrowseNode[] = [];
+  const tags: RecursiveMonitorTag[] = [];
   let truncated = false;
   let truncatedReason: 'max_tags' | 'max_depth' | null = null;
   let visitedFolders = 0;
 
-  const queue: { nodeId: string; depth: number }[] = [
-    { nodeId: rootNode.nodeId, depth: 0 },
+  const initialPath =
+    rootPath && rootPath.trim().length > 0
+      ? rootPath.trim()
+      : rootNode.displayName || rootNode.browseName || rootNode.nodeId;
+
+  const queue: { nodeId: string; path: string; depth: number }[] = [
+    { nodeId: rootNode.nodeId, path: initialPath, depth: 0 },
   ];
 
   while (queue.length > 0) {
@@ -122,6 +135,12 @@ export async function collectRecursiveMonitorableTags(options: {
     );
 
     for (const child of children) {
+      const childLabel =
+        child.displayName || child.browseName || child.nodeId;
+      const childPath = current.path
+        ? `${current.path} / ${childLabel}`
+        : childLabel;
+
       if (isMonitorableTagNode(child) && !seenTagIds.has(child.nodeId)) {
         if (tags.length >= maxTags) {
           truncated = true;
@@ -129,7 +148,7 @@ export async function collectRecursiveMonitorableTags(options: {
           return { tags, truncated, truncatedReason, visitedFolders };
         }
         seenTagIds.add(child.nodeId);
-        tags.push(child);
+        tags.push({ ...child, tagPath: childPath });
       }
 
       if (isContainerNode(child)) {
@@ -139,7 +158,11 @@ export async function collectRecursiveMonitorableTags(options: {
         }
         if (current.depth + 1 < maxDepth) {
           visited.add(child.nodeId);
-          queue.push({ nodeId: child.nodeId, depth: current.depth + 1 });
+          queue.push({
+            nodeId: child.nodeId,
+            path: childPath,
+            depth: current.depth + 1,
+          });
         } else {
           truncated = true;
           if (!truncatedReason) {
@@ -156,6 +179,7 @@ export async function collectRecursiveMonitorableTags(options: {
 }
 
 export interface ExportedTreeNode {
+  path: string;
   parentPath: string;
   nodeId: string;
   displayName: string;
@@ -174,11 +198,25 @@ export interface RecursiveExportResult {
   visitedFolders: number;
 }
 
+function buildDisplayFullPath(parentPath: string, node: BrowseNode): string {
+  const label = node.displayName || node.browseName || node.nodeId;
+  if (!parentPath) {
+    return label;
+  }
+  const normalizedParent = parentPath
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0)
+    .join(' / ');
+  return normalizedParent ? `${normalizedParent} / ${label}` : label;
+}
+
 function toExportedTreeNode(
   node: BrowseNode,
   parentPath: string,
 ): ExportedTreeNode {
   return {
+    path: buildDisplayFullPath(parentPath, node),
     parentPath,
     nodeId: node.nodeId,
     displayName: node.displayName,
@@ -200,6 +238,7 @@ export async function collectRecursiveTreeNodes(options: {
   fetcher: BrowseFetcher;
   sessionId: string;
   rootNode: BrowseNode | null;
+  rootParentPath?: string;
   maxNodes?: number;
   maxDepth?: number;
   onProgress?: (progress: { visitedFolders: number; collectedNodes: number }) => void;
@@ -209,6 +248,7 @@ export async function collectRecursiveTreeNodes(options: {
     fetcher,
     sessionId,
     rootNode,
+    rootParentPath = '',
     maxNodes = MAX_EXPORT_NODES,
     maxDepth = MAX_EXPORT_DEPTH,
     onProgress,
@@ -231,11 +271,16 @@ export async function collectRecursiveTreeNodes(options: {
 
   if (rootNode) {
     visited.add(rootNode.nodeId);
-    nodes.push(toExportedTreeNode(rootNode, ''));
+    const normalizedRootParent = rootParentPath.trim();
+    nodes.push(toExportedTreeNode(rootNode, normalizedRootParent));
     if (isContainerNode(rootNode)) {
+      const rootLabel =
+        rootNode.displayName || rootNode.browseName || rootNode.nodeId;
       queue.push({
         nodeId: rootNode.nodeId,
-        pathPrefix: rootNode.displayName || rootNode.browseName || rootNode.nodeId,
+        pathPrefix: normalizedRootParent
+          ? `${normalizedRootParent}/${rootLabel}`
+          : rootLabel,
         depth: 0,
       });
     }

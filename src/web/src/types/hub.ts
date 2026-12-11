@@ -44,6 +44,7 @@ export type NavSectionId =
   | 'alarms'
   | 'certificates'
   | 'dcom'
+  | 'logs'
   | 'system';
 
 export type ProtocolKey = 'opcUa' | 'opcDa' | 'opcAe';
@@ -219,6 +220,7 @@ export interface BrowseResponse {
   parentNodeId: string | null;
   nodes: BrowseNode[];
   continuationPoint: string | null;
+  diagnosticMessage?: string | null;
 }
 
 // ============================================================
@@ -272,6 +274,7 @@ export interface MonitoredTagItem {
   sessionDisplayName: string;
   nodeId: string;
   displayName: string;
+  tagPath?: string;
   protocol: ProtocolKey;
   samplingIntervalMs: number;
   paused?: boolean;
@@ -398,4 +401,31 @@ export interface DcomDiagnosticsResponse {
   portableComDirectory: string | null;
   generatedFirewallScript: string;
   checklist: DcomChecklistItem[];
+}
+
+// ============================================================
+// Application Logs (/api/logs/* & SignalR "LogEntry")
+// ============================================================
+
+export type AppLogLevel = 'info' | 'warn' | 'error' | 'debug';
+
+export interface AppLogEntry {
+  id: number;
+  timestampUtc: string;
+  level: AppLogLevel;
+  source: string;
+  message: string;
+}
+
+export interface AppLogListResponse {
+  entries: AppLogEntry[];
+  logDirectory: string;
+  currentLogFile: string;
+  totalBuffered: number;
+}
+
+export interface ClearLogsResponse {
+  cleared: boolean;
+  totalBuffered: number;
+  entry?: AppLogEntry;
 }

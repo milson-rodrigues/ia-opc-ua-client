@@ -193,7 +193,10 @@ export function AlarmsView({
   };
 
   return (
-    <section aria-labelledby="alarms-heading">
+    <section
+      className="view-sticky-shell"
+      aria-labelledby="alarms-heading"
+    >
       <div className="view-header">
         <div className="view-title-row">
           <h1 id="alarms-heading" className="view-title">
@@ -443,7 +446,7 @@ export function AlarmsView({
         </form>
       )}
 
-      <div className="panel">
+      <div className="panel panel--sticky-table">
         <div className="panel-header">
           <h2 className="panel-title">
             <BellRing size={15} aria-hidden="true" />
@@ -455,9 +458,9 @@ export function AlarmsView({
           </span>
         </div>
 
-        <div className="panel-body panel-body--flush">
-          <div className="table-scroll">
-            <table className="data-table">
+        <div className="panel-body panel-body--flush panel-body--fill">
+          <div className="table-scroll table-scroll--fill">
+            <table className="data-table data-table--sticky">
               <thead>
                 <tr>
                   <th scope="col">Severidade</th>

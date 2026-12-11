@@ -67,6 +67,7 @@ export function buildMonitoringExport(
   const headers = [
     'Session',
     'Protocol',
+    'Path',
     'NodeId',
     'DisplayName',
     'Value',
@@ -79,9 +80,14 @@ export function buildMonitoringExport(
 
   const rows = items.map((item) => {
     const tv = item.latestValue;
+    const resolvedPath =
+      item.tagPath && item.tagPath.trim().length > 0
+        ? item.tagPath
+        : item.displayName || item.nodeId;
     return [
       item.sessionDisplayName,
       item.protocol.toUpperCase(),
+      resolvedPath,
       item.nodeId,
       tv?.displayName ?? item.displayName,
       tv?.value ?? '',
@@ -98,7 +104,7 @@ export function buildMonitoringExport(
 
 /**
  * Builds a sanitized TSV string (no BOM) ready to paste directly into Excel or Notepad.
- * Columns: Protocolo\tServidor\tNodeId\tValor\tQualidade\tTimestamp\tTipo
+ * Columns: Protocolo\tServidor\tPath\tNodeId\tValor\tQualidade\tTimestamp\tTipo
  */
 export function buildMonitoringClipboardTsv(
   items: MonitoredTagItem[],
@@ -107,6 +113,7 @@ export function buildMonitoringClipboardTsv(
   const headers = [
     'Protocolo',
     'Servidor',
+    'Path',
     'NodeId',
     'Valor',
     'Qualidade',
@@ -128,9 +135,14 @@ export function buildMonitoringClipboardTsv(
   const rows = items.map((item) => {
     const tv = item.latestValue;
     const tsIso = tv?.sourceTimestampUtc ?? tv?.serverTimestampUtc ?? null;
+    const resolvedPath =
+      item.tagPath && item.tagPath.trim().length > 0
+        ? item.tagPath
+        : item.displayName || item.nodeId;
     return [
       formatProto(item.protocol),
       item.sessionDisplayName,
+      resolvedPath,
       item.nodeId,
       tv?.value ?? '',
       tv?.quality ?? (item.paused ? 'Parado' : ''),
@@ -195,6 +207,7 @@ export function buildTreeCsvExport(
   const headers = [
     'Protocol',
     'Server',
+    'Path',
     'ParentPath',
     'NodeId',
     'DisplayName',
@@ -206,18 +219,28 @@ export function buildTreeCsvExport(
   ];
 
   const protoLabel = protocol.toUpperCase();
-  const rows = nodes.map((node) => [
-    protoLabel,
-    serverName,
-    node.parentPath,
-    node.nodeId,
-    node.displayName,
-    node.browseName,
-    node.nodeClass,
-    node.dataType ?? '',
-    node.accessLevel ?? '',
-    node.description ?? '',
-  ]);
+  const rows = nodes.map((node) => {
+    const fallbackLabel = node.displayName || node.browseName || node.nodeId;
+    const resolvedPath =
+      node.path && node.path.trim().length > 0
+        ? node.path
+        : node.parentPath
+          ? `${node.parentPath} / ${fallbackLabel}`
+          : fallbackLabel;
+    return [
+      protoLabel,
+      serverName,
+      resolvedPath,
+      node.parentPath,
+      node.nodeId,
+      node.displayName,
+      node.browseName,
+      node.nodeClass,
+      node.dataType ?? '',
+      node.accessLevel ?? '',
+      node.description ?? '',
+    ];
+  });
 
   return buildDelimitedDocument(headers, rows, ',');
 }
