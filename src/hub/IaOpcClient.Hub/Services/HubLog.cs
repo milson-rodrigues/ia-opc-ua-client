@@ -55,6 +55,9 @@ internal static partial class HubLog
     [LoggerMessage(Level = LogLevel.Information, Message = "Regenerated own OPC UA application certificate (Thumbprint {Thumbprint}).")]
     public static partial void OwnCertificateRegenerated(ILogger logger, string thumbprint);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Own OPC UA certificate in '{StorePath}' has no accessible private key ({Reason}). Possible cause: portable folder copied without data/pki/own/private, corrupted .pfx, or invalid keyset/ACL. Cleaning own store and regenerating automatically.")]
+    public static partial void OwnCertificatePrivateKeyRecovery(ILogger logger, string storePath, string reason, Exception? exception);
+
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to save rejected OPC UA server certificate.")]
     public static partial void RejectedCertificateSaveError(ILogger logger, Exception exception);
 

@@ -75,12 +75,7 @@ public sealed partial class OpcUaCertificateService : IDisposable
         await _syncLock.WaitAsync(cancellationToken);
         try
         {
-            baseConfig = await EnsureInitializedLockedAsync(cancellationToken);
-            ownCert = await baseConfig.SecurityConfiguration.ApplicationCertificate.FindAsync(
-                needPrivateKey: true,
-                applicationUri: null,
-                telemetry: _telemetry,
-                ct: cancellationToken);
+            (baseConfig, ownCert) = await EnsureInitializedWithPrivateKeyLockedAsync(cancellationToken);
         }
         finally
         {
@@ -127,7 +122,7 @@ public sealed partial class OpcUaCertificateService : IDisposable
         await _syncLock.WaitAsync(cancellationToken);
         try
         {
-            var config = await EnsureInitializedLockedAsync(cancellationToken);
+            var (config, _) = await EnsureInitializedWithPrivateKeyLockedAsync(cancellationToken);
             var results = new List<CertificateInfoDto>();
 
             using (var ownStore = config.SecurityConfiguration.ApplicationCertificate.OpenStore(_telemetry))
@@ -171,14 +166,7 @@ public sealed partial class OpcUaCertificateService : IDisposable
         await _syncLock.WaitAsync(cancellationToken);
         try
         {
-            var config = await EnsureInitializedLockedAsync(cancellationToken);
-            var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
-                needPrivateKey: false,
-                applicationUri: null,
-                telemetry: _telemetry,
-                ct: cancellationToken)
-                ?? throw new InvalidOperationException("Certificado próprio da aplicação não encontrado.");
-
+            var (_, ownCert) = await EnsureInitializedWithPrivateKeyLockedAsync(cancellationToken);
             using var publicOnly = X509CertificateLoader.LoadCertificate(ownCert.RawData);
 
             if (normalizedFormat == "pem")
@@ -204,48 +192,7 @@ public sealed partial class OpcUaCertificateService : IDisposable
         await _syncLock.WaitAsync(cancellationToken);
         try
         {
-            var config = await EnsureInitializedLockedAsync(cancellationToken);
-
-            using (var ownStore = config.SecurityConfiguration.ApplicationCertificate.OpenStore(_telemetry))
-            {
-                var existing = await ownStore.EnumerateAsync(cancellationToken);
-                foreach (var cert in existing)
-                {
-                    try
-                    {
-                        await ownStore.DeleteAsync(cert.Thumbprint, cancellationToken);
-                    }
-                    finally
-                    {
-                        cert.Dispose();
-                    }
-                }
-            }
-
-            CleanDirectoryFiles(Path.Combine(OwnStorePath, "certs"));
-            CleanDirectoryFiles(Path.Combine(OwnStorePath, "private"));
-
-            config.SecurityConfiguration.ApplicationCertificate.Certificate = null;
-
-            var app = new ApplicationInstance(config, _telemetry);
-            var hasCert = await app.CheckApplicationInstanceCertificatesAsync(
-                silent: true,
-                ct: cancellationToken);
-
-            if (!hasCert)
-            {
-                throw new InvalidOperationException("Não foi possível gerar o novo certificado OPC UA próprio.");
-            }
-
-            await config.CertificateValidator.UpdateAsync(config.SecurityConfiguration, null, cancellationToken);
-
-            var regenerated = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
-                needPrivateKey: false,
-                applicationUri: null,
-                telemetry: _telemetry,
-                ct: cancellationToken)
-                ?? throw new InvalidOperationException("Certificado recém-gerado não foi localizado no store próprio.");
-
+            var (_, regenerated) = await CleanOwnStoreAndRegenerateLockedAsync(cancellationToken);
             HubLog.OwnCertificateRegenerated(_logger, regenerated.Thumbprint);
             return MapCertificateInfo(regenerated, CertificateStoreKind.Own);
         }
@@ -552,19 +499,190 @@ public sealed partial class OpcUaCertificateService : IDisposable
         var config = BuildBaseApplicationConfiguration(autoAcceptUntrustedCertificate: false);
         await config.ValidateAsync(ApplicationType.Client, cancellationToken);
 
+        try
+        {
+            var app = new ApplicationInstance(config, _telemetry);
+            var hasAppCert = await app.CheckApplicationInstanceCertificatesAsync(
+                silent: true,
+                ct: cancellationToken);
+
+            if (!hasAppCert)
+            {
+                HubLog.OwnCertificatePrivateKeyRecovery(
+                    _logger,
+                    OwnStorePath,
+                    "CheckApplicationInstanceCertificatesAsync retornou falso",
+                    null);
+                var (recoveredConfig, _) = await CleanOwnStoreAndRegenerateLockedAsync(cancellationToken);
+                return recoveredConfig;
+            }
+
+            var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                needPrivateKey: true,
+                applicationUri: config.ApplicationUri,
+                telemetry: _telemetry,
+                ct: cancellationToken);
+
+            if (!TryValidatePrivateKey(ownCert, out var failureReason))
+            {
+                ownCert?.Dispose();
+                HubLog.OwnCertificatePrivateKeyRecovery(
+                    _logger,
+                    OwnStorePath,
+                    failureReason ?? "chave privada ausente ou inacessível",
+                    null);
+                var (recoveredConfig, _) = await CleanOwnStoreAndRegenerateLockedAsync(cancellationToken);
+                return recoveredConfig;
+            }
+
+            await config.CertificateValidator.UpdateAsync(config.SecurityConfiguration, null, cancellationToken);
+            _configuration = config;
+            return config;
+        }
+        catch (Exception ex) when (ex is ServiceResultException or CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            HubLog.OwnCertificatePrivateKeyRecovery(_logger, OwnStorePath, ex.Message, ex);
+            var (recoveredConfig, _) = await CleanOwnStoreAndRegenerateLockedAsync(cancellationToken);
+            return recoveredConfig;
+        }
+    }
+
+    private async Task<(ApplicationConfiguration Config, X509Certificate2 OwnCertificate)> EnsureInitializedWithPrivateKeyLockedAsync(
+        CancellationToken cancellationToken)
+    {
+        var config = await EnsureInitializedLockedAsync(cancellationToken);
+
+        try
+        {
+            var diskCert = await LoadOwnCertificateWithPrivateKeyFromDiskAsync(config, cancellationToken);
+            if (TryValidatePrivateKey(diskCert, out var failureReason))
+            {
+                var cachedCert = config.SecurityConfiguration.ApplicationCertificate.Certificate;
+                if (cachedCert is not null &&
+                    string.Equals(cachedCert.Thumbprint, diskCert!.Thumbprint, StringComparison.OrdinalIgnoreCase) &&
+                    TryValidatePrivateKey(cachedCert, out _))
+                {
+                    if (!ReferenceEquals(cachedCert, diskCert))
+                    {
+                        diskCert.Dispose();
+                    }
+
+                    return (config, cachedCert);
+                }
+
+                config.SecurityConfiguration.ApplicationCertificate.Certificate = diskCert;
+                return (config, diskCert!);
+            }
+
+            diskCert?.Dispose();
+            HubLog.OwnCertificatePrivateKeyRecovery(
+                _logger,
+                OwnStorePath,
+                failureReason ?? "chave privada ausente ou inacessível no disco",
+                null);
+        }
+        catch (Exception ex) when (ex is ServiceResultException or CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            HubLog.OwnCertificatePrivateKeyRecovery(_logger, OwnStorePath, ex.Message, ex);
+        }
+
+        return await CleanOwnStoreAndRegenerateLockedAsync(cancellationToken);
+    }
+
+    private async Task<(ApplicationConfiguration Config, X509Certificate2 OwnCertificate)> CleanOwnStoreAndRegenerateLockedAsync(
+        CancellationToken cancellationToken)
+    {
+        EnsureStoreDirectoriesExist();
+        _configuration = null;
+
+        CleanDirectoryFiles(Path.Combine(OwnStorePath, "certs"));
+        CleanDirectoryFiles(Path.Combine(OwnStorePath, "private"));
+
+        var config = BuildBaseApplicationConfiguration(autoAcceptUntrustedCertificate: false);
+        await config.ValidateAsync(ApplicationType.Client, cancellationToken);
+        config.SecurityConfiguration.ApplicationCertificate.Certificate = null;
+
         var app = new ApplicationInstance(config, _telemetry);
-        var hasAppCert = await app.CheckApplicationInstanceCertificatesAsync(
+        var hasCert = await app.CheckApplicationInstanceCertificatesAsync(
             silent: true,
             ct: cancellationToken);
 
-        if (!hasAppCert)
+        if (!hasCert)
         {
-            throw new InvalidOperationException("Falha ao inicializar certificado OPC UA próprio da aplicação.");
+            throw new InvalidOperationException("Não foi possível gerar o novo certificado OPC UA próprio.");
+        }
+
+        var regenerated = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+            needPrivateKey: true,
+            applicationUri: config.ApplicationUri,
+            telemetry: _telemetry,
+            ct: cancellationToken);
+
+        if (!TryValidatePrivateKey(regenerated, out var failureReason))
+        {
+            regenerated?.Dispose();
+            throw new InvalidOperationException(
+                $"Certificado OPC UA próprio regenerado sem chave privada acessível: {failureReason}");
         }
 
         await config.CertificateValidator.UpdateAsync(config.SecurityConfiguration, null, cancellationToken);
         _configuration = config;
-        return config;
+        return (config, regenerated!);
+    }
+
+    private async Task<X509Certificate2?> LoadOwnCertificateWithPrivateKeyFromDiskAsync(
+        ApplicationConfiguration config,
+        CancellationToken cancellationToken)
+    {
+        var appCertId = config.SecurityConfiguration.ApplicationCertificate;
+        var probeIdentifier = new CertificateIdentifier
+        {
+            StoreType = CertificateStoreType.Directory,
+            StorePath = OwnStorePath,
+            SubjectName = appCertId.SubjectName,
+            Thumbprint = appCertId.Thumbprint,
+            CertificateType = appCertId.CertificateType
+        };
+
+        return await probeIdentifier.LoadPrivateKeyExAsync(
+            config.SecurityConfiguration.CertificatePasswordProvider,
+            config.ApplicationUri,
+            _telemetry,
+            cancellationToken);
+    }
+
+    private static bool TryValidatePrivateKey(X509Certificate2? certificate, out string? failureReason)
+    {
+        if (certificate is null)
+        {
+            failureReason = "certificado próprio não encontrado com chave privada";
+            return false;
+        }
+
+        if (!certificate.HasPrivateKey)
+        {
+            failureReason = $"certificado {certificate.Thumbprint} não possui chave privada (HasPrivateKey=false)";
+            return false;
+        }
+
+        try
+        {
+            using var rsa = certificate.GetRSAPrivateKey();
+            if (rsa is null)
+            {
+                failureReason = $"GetRSAPrivateKey() retornou nulo para certificado {certificate.Thumbprint}";
+                return false;
+            }
+
+            _ = rsa.KeySize;
+            failureReason = null;
+            return true;
+        }
+        catch (CryptographicException ex)
+        {
+            failureReason = $"chave privada inacessível para certificado {certificate.Thumbprint}: {ex.Message}";
+            return false;
+        }
     }
 
     private ApplicationConfiguration BuildBaseApplicationConfiguration(bool autoAcceptUntrustedCertificate)

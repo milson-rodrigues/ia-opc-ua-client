@@ -5,8 +5,11 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using IaOpcClient.Hub.Endpoints;
 using IaOpcClient.Hub.Security;
+using IaOpcClient.Hub.Services;
 using IaOpcClient.Shared.Contracts;
+using IaOpcClient.Shared.Paths;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace IaOpcClient.Tests;
@@ -183,6 +186,298 @@ public sealed class CertificateServiceTests
         var importedPem = await importPemResp.Content.ReadFromJsonAsync<CertificateInfoDto>(ContractJson.SerializerOptions);
         Assert.NotNull(importedPem);
         Assert.Equal(CertificateStoreKind.Trusted, importedPem.Store);
+    }
+
+    [Fact]
+    public async Task OwnCertificate_WhenPrivateKeyDeleted_AutoRecoversOnInitSessionAndList()
+    {
+        var tempRoot = CreateTempDirectory();
+        try
+        {
+            var paths = new PortablePaths(tempRoot);
+            string originalThumbprint;
+
+            using (var initialService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance))
+            {
+                var config = await initialService.GetOrInitializeConfigurationAsync();
+                var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                    needPrivateKey: true,
+                    applicationUri: null,
+                    telemetry: initialService.Telemetry);
+                Assert.NotNull(ownCert);
+                originalThumbprint = ownCert.Thumbprint.ToUpperInvariant();
+                Assert.True(ownCert.HasPrivateKey);
+                using var rsa = ownCert.GetRSAPrivateKey();
+                Assert.NotNull(rsa);
+            }
+
+            // Simulate portable folder copied without own/private/ (keeping only .der in own/certs/)
+            var privateDir = Path.Combine(paths.PkiDirectory, "own", "private");
+            Assert.True(Directory.Exists(privateDir));
+            var privateFiles = Directory.GetFiles(privateDir);
+            Assert.NotEmpty(privateFiles);
+            foreach (var file in privateFiles)
+            {
+                File.Delete(file);
+            }
+
+            using var recoveredService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance);
+
+            var recoveredConfig = await recoveredService.GetOrInitializeConfigurationAsync();
+            var recoveredOwn = await recoveredConfig.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                needPrivateKey: true,
+                applicationUri: null,
+                telemetry: recoveredService.Telemetry);
+            Assert.NotNull(recoveredOwn);
+            Assert.True(recoveredOwn.HasPrivateKey);
+            Assert.NotEqual(originalThumbprint, recoveredOwn.Thumbprint.ToUpperInvariant());
+            using (var rsa = recoveredOwn.GetRSAPrivateKey())
+            {
+                Assert.NotNull(rsa);
+                Assert.True(rsa.KeySize >= 2048);
+            }
+
+            var sessionConfig = await recoveredService.CreateSessionConfigurationAsync(autoAcceptUntrustedCertificate: false);
+            var sessionCert = sessionConfig.SecurityConfiguration.ApplicationCertificate.Certificate;
+            Assert.NotNull(sessionCert);
+            Assert.True(sessionCert.HasPrivateKey);
+            using (var sessionRsa = sessionCert.GetRSAPrivateKey())
+            {
+                Assert.NotNull(sessionRsa);
+            }
+
+            var certs = await recoveredService.ListCertificatesAsync();
+            var recoveredOwnThumbprint = recoveredOwn.Thumbprint.ToUpperInvariant();
+            var listedOwn = Assert.Single(certs, c => c.Store == CertificateStoreKind.Own);
+            Assert.Equal(recoveredOwnThumbprint, listedOwn.Thumbprint);
+
+            // Also verify recovery if own/private/ is deleted while the service is already initialized
+            foreach (var file in Directory.GetFiles(privateDir))
+            {
+                File.Delete(file);
+            }
+
+            var runtimeRecoveredSession = await recoveredService.CreateSessionConfigurationAsync(autoAcceptUntrustedCertificate: false);
+            var runtimeCert = runtimeRecoveredSession.SecurityConfiguration.ApplicationCertificate.Certificate;
+            Assert.NotNull(runtimeCert);
+            Assert.True(runtimeCert.HasPrivateKey);
+            var runtimeCertThumbprint = runtimeCert.Thumbprint.ToUpperInvariant();
+            Assert.NotEqual(recoveredOwnThumbprint, runtimeCertThumbprint);
+            using (var runtimeRsa = runtimeCert.GetRSAPrivateKey())
+            {
+                Assert.NotNull(runtimeRsa);
+            }
+
+            // Also verify ListCertificatesAsync recovers if own/private/ is deleted at runtime
+            foreach (var file in Directory.GetFiles(privateDir))
+            {
+                File.Delete(file);
+            }
+
+            var certsAfterRuntimeDelete = await recoveredService.ListCertificatesAsync();
+            var listedAfterRuntimeDelete = Assert.Single(certsAfterRuntimeDelete, c => c.Store == CertificateStoreKind.Own);
+            Assert.NotEqual(runtimeCertThumbprint, listedAfterRuntimeDelete.Thumbprint);
+
+            // Also verify ExportOwnPublicCertificateAsync recovers if own/private/ is deleted at runtime
+            foreach (var file in Directory.GetFiles(privateDir))
+            {
+                File.Delete(file);
+            }
+
+            var (exportedDer, contentType, fileName) = await recoveredService.ExportOwnPublicCertificateAsync("der");
+            Assert.Equal("application/pkix-cert", contentType);
+            Assert.Equal("ia-opc-client.der", fileName);
+            using var loadedExported = X509CertificateLoader.LoadCertificate(exportedDer);
+            Assert.False(loadedExported.HasPrivateKey);
+            var exportedThumbprint = loadedExported.Thumbprint.ToUpperInvariant();
+            Assert.NotEqual(listedAfterRuntimeDelete.Thumbprint, exportedThumbprint);
+
+            var certsAfterExportRecovery = await recoveredService.ListCertificatesAsync();
+            var listedAfterExportRecovery = Assert.Single(certsAfterExportRecovery, c => c.Store == CertificateStoreKind.Own);
+            Assert.Equal(exportedThumbprint, listedAfterExportRecovery.Thumbprint);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task OwnCertificate_WhenPrivateKeyCorrupted_AutoRecoversOnInitAndRegenerate()
+    {
+        var tempRoot = CreateTempDirectory();
+        try
+        {
+            var paths = new PortablePaths(tempRoot);
+            var privateDir = Path.Combine(paths.PkiDirectory, "own", "private");
+            string initialThumbprint;
+
+            using (var initialService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance))
+            {
+                var config = await initialService.GetOrInitializeConfigurationAsync();
+                var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                    needPrivateKey: true,
+                    applicationUri: null,
+                    telemetry: initialService.Telemetry);
+                Assert.NotNull(ownCert);
+                initialThumbprint = ownCert.Thumbprint.ToUpperInvariant();
+            }
+
+            // Corrupt all files in own/private/ with invalid bytes
+            var corruptBytes = new byte[] { 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33 };
+            foreach (var file in Directory.GetFiles(privateDir))
+            {
+                await File.WriteAllBytesAsync(file, corruptBytes);
+            }
+
+            string afterInitThumbprint;
+            using (var initRecoveryService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance))
+            {
+                var config = await initRecoveryService.GetOrInitializeConfigurationAsync();
+                var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                    needPrivateKey: true,
+                    applicationUri: null,
+                    telemetry: initRecoveryService.Telemetry);
+                Assert.NotNull(ownCert);
+                Assert.True(ownCert.HasPrivateKey);
+                afterInitThumbprint = ownCert.Thumbprint.ToUpperInvariant();
+                Assert.NotEqual(initialThumbprint, afterInitThumbprint);
+                using var rsa = ownCert.GetRSAPrivateKey();
+                Assert.NotNull(rsa);
+            }
+
+            // Corrupt own/private/ again and call RegenerateOwnCertificateAsync directly on a fresh instance
+            foreach (var file in Directory.GetFiles(privateDir))
+            {
+                await File.WriteAllBytesAsync(file, corruptBytes);
+            }
+
+            using (var regenService = new OpcUaCertificateService(paths, NullLogger<OpcUaCertificateService>.Instance))
+            {
+                var regenerated = await regenService.RegenerateOwnCertificateAsync();
+                Assert.Equal(CertificateStoreKind.Own, regenerated.Store);
+                Assert.NotEqual(afterInitThumbprint, regenerated.Thumbprint);
+
+                var sessionConfig = await regenService.CreateSessionConfigurationAsync(autoAcceptUntrustedCertificate: false);
+                var sessionCert = sessionConfig.SecurityConfiguration.ApplicationCertificate.Certificate;
+                Assert.NotNull(sessionCert);
+                Assert.True(sessionCert.HasPrivateKey);
+                Assert.Equal(regenerated.Thumbprint, sessionCert.Thumbprint.ToUpperInvariant());
+                using (var rsa = sessionCert.GetRSAPrivateKey())
+                {
+                    Assert.NotNull(rsa);
+                }
+
+                // Regenerating while an active session holds a reference to the previous cert must NOT dispose it
+                var regeneratedAgain = await regenService.RegenerateOwnCertificateAsync();
+                Assert.NotEqual(regenerated.Thumbprint, regeneratedAgain.Thumbprint);
+                Assert.Equal(regenerated.Thumbprint, sessionCert.Thumbprint.ToUpperInvariant());
+                using (var stillAccessibleRsa = sessionCert.GetRSAPrivateKey())
+                {
+                    Assert.NotNull(stillAccessibleRsa);
+                }
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
+
+    [Fact]
+    public async Task OwnCertificate_WhenPkiDirectoryCopiedToNewPath_LoadsIntactWithPrivateKey()
+    {
+        var sourceRoot = CreateTempDirectory();
+        var targetRoot = CreateTempDirectory();
+        try
+        {
+            var sourcePaths = new PortablePaths(sourceRoot);
+            string originalThumbprint;
+
+            using (var sourceService = new OpcUaCertificateService(sourcePaths, NullLogger<OpcUaCertificateService>.Instance))
+            {
+                var config = await sourceService.GetOrInitializeConfigurationAsync();
+                var ownCert = await config.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                    needPrivateKey: true,
+                    applicationUri: null,
+                    telemetry: sourceService.Telemetry);
+                Assert.NotNull(ownCert);
+                Assert.True(ownCert.HasPrivateKey);
+                originalThumbprint = ownCert.Thumbprint.ToUpperInvariant();
+            }
+
+            var targetPaths = new PortablePaths(targetRoot);
+            CopyDirectoryRecursive(sourcePaths.PkiDirectory, targetPaths.PkiDirectory);
+
+            using var targetService = new OpcUaCertificateService(targetPaths, NullLogger<OpcUaCertificateService>.Instance);
+            var loadedConfig = await targetService.GetOrInitializeConfigurationAsync();
+            var loadedCert = await loadedConfig.SecurityConfiguration.ApplicationCertificate.FindAsync(
+                needPrivateKey: true,
+                applicationUri: null,
+                telemetry: targetService.Telemetry);
+            Assert.NotNull(loadedCert);
+            Assert.True(loadedCert.HasPrivateKey);
+            Assert.Equal(originalThumbprint, loadedCert.Thumbprint.ToUpperInvariant());
+            using (var rsa = loadedCert.GetRSAPrivateKey())
+            {
+                Assert.NotNull(rsa);
+                Assert.True(rsa.KeySize >= 2048);
+            }
+
+            var sessionConfig = await targetService.CreateSessionConfigurationAsync(autoAcceptUntrustedCertificate: false);
+            var sessionCert = sessionConfig.SecurityConfiguration.ApplicationCertificate.Certificate;
+            Assert.NotNull(sessionCert);
+            Assert.Equal(originalThumbprint, sessionCert.Thumbprint.ToUpperInvariant());
+            using (var sessionRsa = sessionCert.GetRSAPrivateKey())
+            {
+                Assert.NotNull(sessionRsa);
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(sourceRoot);
+            TryDeleteDirectory(targetRoot);
+        }
+    }
+
+    private static string CreateTempDirectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "IaOpcClientCertTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destinationDir)
+    {
+        Directory.CreateDirectory(destinationDir);
+        foreach (var file in Directory.GetFiles(sourceDir))
+        {
+            var destFile = Path.Combine(destinationDir, Path.GetFileName(file));
+            File.Copy(file, destFile, overwrite: true);
+        }
+
+        foreach (var subDir in Directory.GetDirectories(sourceDir))
+        {
+            var destSubDir = Path.Combine(destinationDir, Path.GetFileName(subDir));
+            CopyDirectoryRecursive(subDir, destSubDir);
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private static X509Certificate2 CreateSelfSignedTestCertificate(string subjectName)

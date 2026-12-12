@@ -16,6 +16,8 @@ using var regFreeActivator = RegFreeComActivator.Initialize();
 var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 using var stdin = new StreamReader(Console.OpenStandardInput(), utf8NoBom, detectEncodingFromByteOrderMarks: false);
 using var stdout = new StreamWriter(Console.OpenStandardOutput(), utf8NoBom) { AutoFlush = true };
+using var stderr = new StreamWriter(Console.OpenStandardError(), utf8NoBom) { AutoFlush = true };
+Console.SetError(TextWriter.Synchronized(stderr));
 await using var stdoutWriter = new IpcStdoutWriter(stdout);
 
 var scanner = new OpcEnumScanner(regFreeActivator);
